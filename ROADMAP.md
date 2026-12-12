@@ -547,7 +547,7 @@ and the reports say so. Written down as partial:
 ## Phase E — the web interface (browser and desktop)
 
 Asked by the user on 2026-12-12; the design and the stages are in
-[`docs/web.md`](docs/web.md). **E1 done** (2026-12-12); E2–E7 to build.
+[`docs/web.md`](docs/web.md). **E1 and E2 done** (2026-12-12); E3–E7 to build.
 
 `grafeno-agent web` serves an interface on `127.0.0.1` that runs in the
 browser and installs as a desktop app (a PWA). It works with the agents'
@@ -559,7 +559,7 @@ so no one else uses the user's plans.
 | Stage | What                                         |
 | ----- | -------------------------------------------- |
 | E1    | The local server: listen, pair, check (done) |
-| E2    | The API over the services                    |
+| E2    | The API over the services (done)             |
 | E3    | The interface: conversation and approvals    |
 | E4    | The interface: runs, providers, memory       |
 | E5    | Desktop: the PWA                             |

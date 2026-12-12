@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The web interface's API** (phase E2, see `docs/web.md`): `grafeno-agent
+web` now serves an API over the same services as the terminal, for a
+  paired browser only. A chat message streams its text, tool calls and
+  results as Server-Sent Events, which a reconnecting browser gets back;
+  a tool call the permission engine would ask about waits as an approval
+  until answered; turns can be cancelled. Runs are planned, started,
+  paused, resumed, cancelled, replanned and decided, live; providers can
+  be switched on and off; memory can be read. Stopping the server cancels
+  a turn and pauses a run.
 - **`grafeno-agent decide`: a person decides what a run left in review.**
   Before, a task held by the leader's audit (or a reviewer) after its
   rounds left the run waiting with no way on: `resume` did not move it and

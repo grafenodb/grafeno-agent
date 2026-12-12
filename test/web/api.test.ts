@@ -1,0 +1,583 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AgentSession } from "../../src/app/session.js";
+import type { Config } from "../../src/config.js";
+import { FakeModel, type FakeTurn } from "../../src/model/index.js";
+import { Orchestrator } from "../../src/orchestrator/orchestrator.js";
+import type { Provider } from "../../src/providers/types.js";
+import { SessionStore } from "../../src/sessions/store.js";
+import { runSettings, WebApi, type WebEvent } from "../../src/web/api.js";
+import { DeviceStore } from "../../src/web/devices.js";
+import { cookieName, startWebServer, type WebServer } from "../../src/web/server.js";
+import { FakeVault } from "../memory/fake-vault.js";
+
+interface Answer {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+}
+
+const config: Config = {
+  grafenoMode: "external",
+  grafenoUrl: "http://grafeno.test:7810",
+  agentKey: "gk_test_0123456789abcdef",
+  namespace: "test",
+  model: "fake",
+  embedder: "none",
+  palace: "shared",
+};
+
+const PLAN = {
+  goal: "Two files",
+  risks: [],
+  tasks: ["alpha", "beta"].map((id) => ({
+    id,
+    title: `Write ${id}`,
+    description: `Create ${id}.txt.`,
+    kind: "backend",
+    dependsOn: [],
+    complexity: 1,
+    capabilities: ["code"],
+    touches: [`${id}.txt`],
+    acceptance: [{ check: "files", exist: [`${id}.txt`] }],
+    parallelSafe: true,
+  })),
+};
+
+let dir: string;
+let repo: string;
+let server: WebServer;
+let api: WebApi;
+let cookie: string;
+let chatTurns: FakeTurn[];
+let workerWait: number;
+let events: WebEvent[];
+let stopEvents: () => void;
+const git = (...args: string[]) =>
+  execFileSync("git", args, { cwd: repo, encoding: "utf8", windowsHide: true }).trim();
+
+/** A provider whose planner answers with PLAN and whose workers write their task's file. */
+function runProvider(): Provider {
+  const turn: FakeTurn = (context) => {
+    if (context.system.includes("You are the planner")) {
+      return [{ say: `\`\`\`json\n${JSON.stringify(PLAN)}\n\`\`\`` }];
+    }
+    const file = /these files exist: (\S+)/.exec(context.message)?.[1] ?? "x.txt";
+    return [
+      { wait: workerWait },
+      { call: "write_file", input: { path: file, content: `${file}\n` } },
+      { say: `Wrote ${file}.` },
+    ];
+  };
+  return {
+    id: "fake",
+    name: "Fake",
+    signIn: "",
+    tiers: { deep: ["big"], standard: ["mid"], light: ["small"] },
+    status: () => Promise.resolve({ installed: true, signedIn: true, detail: "" }),
+    models: () => Promise.resolve([{ id: "mid", name: "Mid" }]),
+    efforts: () => ["low", "medium", "high"],
+    usage: () => Promise.resolve(undefined),
+    modelName: (id) => id,
+    create: () => new FakeModel({ turns: [turn] }),
+  };
+}
+
+/** A request from this server's own page, with the paired cookie. */
+function call(
+  path: string,
+  options: { method?: string; body?: unknown; cookie?: string; origin?: string } = {},
+): Promise<Answer> {
+  const port = server.port;
+  const host = `127.0.0.1:${String(port)}`;
+  const method = options.method ?? (options.body === undefined ? "GET" : "POST");
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        method,
+        headers: {
+          Host: host,
+          ...(method === "GET" ? {} : { Origin: options.origin ?? `http://${host}` }),
+          ...((options.cookie ?? cookie) ? { Cookie: options.cookie ?? cookie } : {}),
+          "Content-Type": "application/json",
+        },
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => (text += chunk));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            body: text ? (JSON.parse(text) as Record<string, unknown>) : {},
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (method !== "GET") req.write(JSON.stringify(options.body ?? {}));
+    req.end();
+  });
+}
+
+/** Reads the event stream as a browser does, until stopped. */
+function listen(
+  after?: number,
+  sink: WebEvent[] = [],
+): { events: WebEvent[]; stop: () => void; ready: Promise<void> } {
+  let connected: () => void = () => undefined;
+  const ready = new Promise<void>((resolve) => {
+    connected = resolve;
+  });
+  const port = server.port;
+  const req = request({
+    host: "127.0.0.1",
+    port,
+    path: "/api/events",
+    headers: {
+      Host: `127.0.0.1:${String(port)}`,
+      Cookie: cookie,
+      ...(after === undefined ? {} : { "Last-Event-ID": String(after) }),
+    },
+  });
+  req.on("response", (res) => {
+    res.setEncoding("utf8");
+    let buffer = "";
+    res.on("data", (chunk: string) => {
+      buffer += chunk;
+      // The server subscribes before it says so.
+      if (buffer.includes(": connected")) connected();
+      let end;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const field = (name: string) =>
+          block
+            .split("\n")
+            .find((line) => line.startsWith(`${name}: `))
+            ?.slice(name.length + 2);
+        const id = field("id");
+        if (id === undefined) continue;
+        sink.push({
+          id: Number(id),
+          type: field("event") ?? "",
+          data: JSON.parse(field("data") ?? "{}") as Record<string, unknown>,
+        });
+      }
+    });
+  });
+  req.on("error", () => undefined);
+  req.end();
+  return {
+    events: sink,
+    ready,
+    stop: () => {
+      req.destroy();
+    },
+  };
+}
+
+async function until<T>(find: () => T | undefined, what: string, ms = 20_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const found = find();
+    if (found !== undefined) return found;
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+const event = (type: string, match: (data: Record<string, unknown>) => boolean = () => true) =>
+  until(() => events.find((e) => e.type === type && match(e.data)), type);
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "ga-web-api-"));
+  repo = join(dir, "project");
+  mkdirSync(repo);
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.invalid");
+  writeFileSync(join(repo, "README.md"), "# Shop\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "start");
+  delete process.env.AGENT_PERMISSIONS;
+  chatTurns = [[{ say: "Hello." }]];
+  workerWait = 0;
+  let turnIndex = 0;
+  const chatModel = (): FakeModel =>
+    new FakeModel({
+      turns: [
+        (context) => {
+          const script = chatTurns[Math.min(turnIndex++, chatTurns.length - 1)] ?? [];
+          return typeof script === "function" ? script(context) : script;
+        },
+      ],
+    });
+  const provider = runProvider();
+  api = new WebApi({
+    session: () =>
+      AgentSession.start({
+        config,
+        vault: new FakeVault(),
+        store: new SessionStore(join(dir, "sessions"), [config.agentKey]),
+        cwd: repo,
+        makeModel: chatModel,
+      }),
+    orchestrator: (settings, extra) =>
+      Promise.resolve(
+        new Orchestrator({
+          provider,
+          project: { name: "shop", path: repo },
+          projectRoot: repo,
+          dataDir: join(dir, "data"),
+          metrics: false,
+          mode: settings.mode ?? "controlled",
+          maxWorkers: settings.workers ?? 2,
+          ...extra,
+        }),
+      ),
+    providers: {
+      list: () =>
+        Promise.resolve([{ id: "fake", name: "Fake", enabled: true, ready: true, detail: "" }]),
+      setEnabled: (id, enabled) =>
+        id === "fake" ? `fake is ${enabled ? "on" : "off"}` : undefined,
+    },
+  });
+  const devices = new DeviceStore(join(dir, "web", "devices.json"));
+  server = await startWebServer({ port: 0, devices, version: "test", api });
+  const paired = devices.pair(devices.newCode(), "Test");
+  cookie = `${cookieName(server.port)}=${paired?.token ?? ""}`;
+  const listening = listen();
+  events = listening.events;
+  stopEvents = listening.stop;
+  await listening.ready;
+});
+
+afterEach(async () => {
+  stopEvents();
+  await api.close();
+  await server.close();
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {
+    // Windows may hold a just-used folder for a moment.
+  }
+});
+
+describe("the web API", { timeout: 60_000 }, () => {
+  it("answers only a paired browser, and changes only from its own pages", async () => {
+    expect((await call("/api/state", { cookie: "" })).status).toBe(401);
+    expect((await call("/api/events", { cookie: `${cookieName(server.port)}=x.y` })).status).toBe(
+      401,
+    );
+    const foreign = await call("/api/chat", { body: { text: "hi" }, origin: "http://evil.test" });
+    expect(foreign.status).toBe(403);
+    expect(events.some((e) => e.type === "turn_started")).toBe(false);
+    expect((await call("/api/nothing")).status).toBe(404);
+  });
+
+  it("streams a chat turn's text and tool calls, and keeps the conversation for a reload", async () => {
+    writeFileSync(join(repo, "notes.txt"), "remember the milk\n");
+    chatTurns = [[{ call: "read_file", input: { path: "notes.txt" } }, { say: "It says milk." }]];
+    const sent = await call("/api/chat", { body: { text: "What do the notes say?" } });
+    expect(sent.status).toBe(202);
+    const turn = sent.body.turn;
+    const ended = await event("turn_ended", (d) => d.turn === turn);
+    expect(ended.data.text).toBe("It says milk.");
+    const types = events.filter((e) => e.data.turn === turn).map((e) => e.type);
+    expect(types).toEqual([
+      "turn_started",
+      "memory",
+      "tool_call",
+      "tool_result",
+      "text",
+      "turn_ended",
+    ]);
+    const result = events.find((e) => e.type === "tool_result");
+    expect(result?.data.content).toContain("remember the milk");
+    expect(events.find((e) => e.type === "tool_call")?.data.tool).toBe("read_file");
+    // A reload: the state holds the conversation, and the stream gives back what was missed.
+    const state = await call("/api/state");
+    const entries = (state.body.conversation as { entries: { kind: string; text: string }[] })
+      .entries;
+    expect(entries.map((e) => e.kind)).toEqual(["user", "tool", "assistant"]);
+    expect(state.body.busy).toBe(false);
+    const again = listen(0);
+    await until(() => (again.events.length >= events.length ? true : undefined), "the replay");
+    expect(again.events.map((e) => e.id)).toEqual(events.map((e) => e.id));
+    again.stop();
+  });
+
+  it("holds a tool call that asks until the person answers, and does what they said", async () => {
+    chatTurns = [
+      [{ call: "write_file", input: { path: "yes.txt", content: "ok\n" } }, { say: "Done." }],
+      [{ call: "write_file", input: { path: "no.txt", content: "no\n" } }, { say: "Refused." }],
+    ];
+    await call("/api/chat", { body: { text: "Write yes.txt" } });
+    const asked = await event("approval");
+    expect(asked.data).toMatchObject({
+      kind: "tool",
+      tool: "write_file",
+      reason: "it writes a file",
+      turn: (await event("turn_started")).data.turn,
+    });
+    expect(asked.data.detail).toContain("write yes.txt (2 lines)");
+    expect(existsSync(join(repo, "yes.txt"))).toBe(false);
+    const waiting = await call("/api/approvals");
+    expect((waiting.body.approvals as unknown[]).length).toBe(1);
+    expect((await call("/api/state")).body.busy).toBe(true);
+    // One message at a time.
+    expect((await call("/api/chat", { body: { text: "again" } })).status).toBe(409);
+    expect(
+      (await call(`/api/approvals/${String(asked.data.id)}`, { body: { allow: "yes" } })).status,
+    ).toBe(400);
+    expect(
+      (await call(`/api/approvals/${String(asked.data.id)}`, { body: { allow: true } })).status,
+    ).toBe(200);
+    await event("turn_ended");
+    expect(readFileSync(join(repo, "yes.txt"), "utf8")).toBe("ok\n");
+    // Answered once only.
+    expect(
+      (await call(`/api/approvals/${String(asked.data.id)}`, { body: { allow: false } })).status,
+    ).toBe(404);
+
+    events.length = 0;
+    await call("/api/chat", { body: { text: "Write no.txt" } });
+    const second = await event("approval");
+    await call(`/api/approvals/${String(second.data.id)}`, { body: { allow: false } });
+    await event("turn_ended");
+    expect(existsSync(join(repo, "no.txt"))).toBe(false);
+    expect(events.find((e) => e.type === "tool_result")?.data.error).toBe(true);
+  });
+
+  it("decides by the permission engine as the terminal does: skip runs, auto runs what stays, never is never", async () => {
+    expect((await call("/api/permissions", { body: { mode: "everything" } })).status).toBe(400);
+    expect((await call("/api/permissions", { body: { mode: "skip" } })).body).toEqual({
+      mode: "skip",
+      scope: "session",
+    });
+    chatTurns = [
+      [{ call: "write_file", input: { path: "skip.txt", content: "s\n" } }, { say: "Done." }],
+      [
+        { call: "write_file", input: { path: "../outside.txt", content: "x\n" } },
+        { say: "Tried." },
+      ],
+      [{ call: "write_file", input: { path: "auto.txt", content: "a\n" } }, { say: "Done." }],
+    ];
+    await call("/api/chat", { body: { text: "one" } });
+    await event("turn_ended");
+    expect(existsSync(join(repo, "skip.txt"))).toBe(true);
+
+    events.length = 0;
+    await call("/api/chat", { body: { text: "two" } });
+    await event("turn_ended");
+    // Leaving the project is never allowed, whatever the mode, and nobody is asked.
+    expect(existsSync(join(dir, "outside.txt"))).toBe(false);
+    expect(events.find((e) => e.type === "tool_result")?.data.error).toBe(true);
+
+    await call("/api/permissions", { body: { mode: "auto" } });
+    events.length = 0;
+    await call("/api/chat", { body: { text: "three" } });
+    await event("turn_ended");
+    expect(existsSync(join(repo, "auto.txt"))).toBe(true);
+    expect(events.some((e) => e.type === "approval")).toBe(false);
+
+    await call("/api/permissions", { body: { mode: null } });
+    expect((await call("/api/state")).body.permissions).toEqual({ mode: "ask", scope: "agent" });
+  });
+
+  it("cancels a turn, and a question it waited on is answered no", async () => {
+    chatTurns = [[{ wait: 30_000 }, { say: "Too late." }]];
+    await call("/api/chat", { body: { text: "Take your time" } });
+    await event("turn_started");
+    expect((await call("/api/chat/cancel", { body: {} })).body).toEqual({ cancelled: true });
+    const failed = await event("turn_failed");
+    expect(failed.data.cancelled).toBe(true);
+    expect((await call("/api/chat/cancel", { body: {} })).body).toEqual({ cancelled: false });
+
+    chatTurns = [
+      [{ call: "write_file", input: { path: "held.txt", content: "h\n" } }, { say: "x" }],
+    ];
+    events.length = 0;
+    await call("/api/chat", { body: { text: "Write held.txt" } });
+    const asked = await event("approval");
+    await call("/api/chat/cancel", { body: {} });
+    const answered = await event("approval_answered");
+    expect(answered.data).toEqual({ id: asked.data.id, allow: false });
+    await event("turn_failed");
+    expect(existsSync(join(repo, "held.txt"))).toBe(false);
+    expect((await call("/api/approvals")).body.approvals).toEqual([]);
+  });
+
+  it("refuses a message that is empty or not JSON", async () => {
+    expect((await call("/api/chat", { body: { text: "  " } })).status).toBe(400);
+    expect((await call("/api/chat", { body: { text: 4 } })).status).toBe(400);
+    const bad = await new Promise<number>((resolve) => {
+      const req = request(
+        {
+          host: "127.0.0.1",
+          port: server.port,
+          path: "/api/chat",
+          method: "POST",
+          headers: {
+            Host: `127.0.0.1:${String(server.port)}`,
+            Origin: `http://127.0.0.1:${String(server.port)}`,
+            Cookie: cookie,
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.end("[1, 2]");
+    });
+    expect(bad).toBe(400);
+  });
+
+  it("lists, starts and resumes conversations, and changes the model's effort", async () => {
+    await call("/api/chat", { body: { text: "First" } });
+    await event("turn_ended");
+    const first = (await call("/api/state")).body.conversation as { id: string };
+    expect((await call("/api/sessions/new", { body: {} })).status).toBe(200);
+    expect(((await call("/api/state")).body.conversation as { id: string }).id).not.toBe(first.id);
+    const listed = (await call("/api/sessions")).body.sessions as { id: string }[];
+    expect(listed.map((s) => s.id)).toContain(first.id);
+    expect((await call(`/api/sessions/${first.id}/resume`, { body: {} })).body).toEqual({
+      conversation: first.id,
+    });
+    expect((await call("/api/sessions/nope/resume", { body: {} })).status).toBe(404);
+    expect((await call("/api/model", { body: { effort: "extreme" } })).status).toBe(400);
+  });
+
+  it("lists providers and switches one, and reads memory", async () => {
+    expect((await call("/api/providers")).body.providers).toEqual([
+      { id: "fake", name: "Fake", enabled: true, ready: true, detail: "" },
+    ]);
+    expect((await call("/api/providers/fake", { body: { enabled: false } })).body).toEqual({
+      message: "fake is off",
+    });
+    expect((await call("/api/providers/other", { body: { enabled: true } })).status).toBe(404);
+    expect((await call("/api/memory/recall")).status).toBe(400);
+    const recalled = await call("/api/memory/recall?q=milk");
+    expect(recalled.status).toBe(200);
+    expect(Array.isArray((recalled.body.data as { results: unknown }).results)).toBe(true);
+  });
+
+  it("plans a run, starts it, and its tasks change live until it completes", async () => {
+    const planned = await call("/api/runs/plan", { body: { request: "Two files" } });
+    expect(planned.status).toBe(200);
+    expect((planned.body.tasks as { id: string }[]).map((t) => t.id)).toEqual(["alpha", "beta"]);
+    const started = await call(`/api/runs/plan/${String(planned.body.plan)}/start`, { body: {} });
+    expect(started.status).toBe(202);
+    const run = String(started.body.run);
+    const ended = await event("run_ended", (d) => d.run === run);
+    expect(ended.data.state).toBe("completed");
+    const states = events
+      .filter((e) => e.type === "task" && e.data.task === "alpha")
+      .map((e) => e.data.state);
+    expect(states).toEqual(expect.arrayContaining(["ready", "running", "completed"]));
+    expect(git("show", `grafeno/${run.slice(-8)}/integration:alpha.txt`)).toBe("alpha.txt");
+    const report = await call(`/api/runs/${run}`);
+    expect((report.body.tasks as { state: string }[]).map((t) => t.state)).toEqual([
+      "completed",
+      "completed",
+    ]);
+    expect((report.body.report as string[])[0]).toBe(`Run ${run}: completed`);
+    const runs = (await call("/api/runs")).body.runs as {
+      id: string;
+      done: number;
+      live: boolean;
+    }[];
+    expect(runs.find((r) => r.id === run)).toMatchObject({ done: 2, live: false });
+    // A plan is started once.
+    expect(
+      (await call(`/api/runs/plan/${String(planned.body.plan)}/start`, { body: {} })).status,
+    ).toBe(404);
+  });
+
+  it("pauses a run, resumes it to completion, and cancels another", async () => {
+    workerWait = 1500;
+    const planned = await call("/api/runs/plan", {
+      body: { request: "Two files", settings: { workers: 1 } },
+    });
+    const run = String(
+      (await call(`/api/runs/plan/${String(planned.body.plan)}/start`, { body: {} })).body.run,
+    );
+    await event("task", (d) => d.run === run && d.state === "running");
+    // One run at a time here.
+    const another = await call("/api/runs/plan", { body: { request: "More" } });
+    expect(
+      (await call(`/api/runs/plan/${String(another.body.plan)}/start`, { body: {} })).status,
+    ).toBe(409);
+    expect((await call(`/api/runs/${run}/pause`, { body: {} })).status).toBe(200);
+    expect((await event("run_ended", (d) => d.run === run)).data.state).toBe("paused");
+    const tasks = (await call(`/api/runs/${run}`)).body.tasks as { state: string }[];
+    expect(tasks.map((t) => t.state)).toEqual(["completed", "ready"]);
+
+    events.length = 0;
+    expect((await call(`/api/runs/${run}/resume`, { body: {} })).status).toBe(202);
+    expect((await event("run_ended", (d) => d.run === run)).data.state).toBe("completed");
+    expect((await call(`/api/runs/${run}/resume`, { body: {} })).status).toBe(409);
+
+    events.length = 0;
+    const second = String(
+      (await call(`/api/runs/plan/${String(another.body.plan)}/start`, { body: {} })).body.run,
+    );
+    await event("task", (d) => d.run === second && d.state === "running");
+    expect((await call(`/api/runs/${second}/cancel`, { body: {} })).status).toBe(200);
+    expect((await event("run_ended", (d) => d.run === second)).data.state).toBe("cancelled");
+    expect((await call("/api/runs/run-none/pause", { body: {} })).status).toBe(404);
+  });
+
+  it("lets a person decide a task held in review, once", async () => {
+    const orchestrator = new Orchestrator({
+      provider: runProvider(),
+      project: { name: "shop", path: repo },
+      projectRoot: repo,
+      dataDir: join(dir, "data"),
+      metrics: false,
+    });
+    const created = orchestrator.store.createRun(
+      "held",
+      { goal: "g", risks: [], tasks: [PLAN.tasks[0] as never] },
+      ["alpha"],
+    );
+    for (const to of ["ready", "running", "review"] as const) {
+      orchestrator.store.transition(created.id, "alpha", to, { reason: "a question" });
+    }
+    orchestrator.close();
+    const path = `/api/runs/${created.id}/tasks/alpha/decide`;
+    expect((await call(path, { body: { verdict: "maybe" } })).status).toBe(400);
+    const sent = await call(path, { body: { verdict: "retry", note: "Use a header" } });
+    expect(sent.body).toEqual({ ok: true, state: "ready" });
+    expect(await event("task", (d) => d.decided === "retry")).toBeTruthy();
+    expect((await call(path, { body: { verdict: "fail" } })).status).toBe(409);
+  });
+});
+
+describe("a run's settings from a browser", () => {
+  it("takes only what is known, each checked", () => {
+    expect(runSettings(undefined)).toEqual({});
+    expect(
+      runSettings({ mode: "extended", workers: 3, review: true, leader: "codex/gpt-6" }),
+    ).toEqual({
+      mode: "extended",
+      workers: 3,
+      review: true,
+      leader: "codex/gpt-6",
+    });
+    expect(runSettings({ mode: "wild" })).toMatch(/mode is one of/);
+    expect(runSettings({ workers: 0 })).toMatch(/workers/);
+    expect(runSettings({ workers: 2.5 })).toMatch(/workers/);
+    expect(runSettings({ review: "yes" })).toMatch(/review/);
+    expect(runSettings({ leader: "codex; rm -rf /" })).toMatch(/leader/);
+    expect(runSettings([1])).toMatch(/object/);
+  });
+});

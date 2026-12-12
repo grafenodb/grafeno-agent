@@ -791,36 +791,16 @@ async function controlCommand(
   }
   const { dataDir, runStoreFile } = await import("./orchestrator/orchestrator.js");
   const { SqliteStore } = await import("./orchestrator/store.js");
-  const { liveness } = await import("./orchestrator/supervisor.js");
+  const { controlRun } = await import("./orchestrator/control.js");
   const project = detectProject(process.cwd(), process.env.AGENT_PROJECT);
   const store = new SqliteStore(runStoreFile(dataDir(), project.name));
   try {
-    const run = store.run(id);
-    if (!run) {
+    const outcome = controlRun(store, id, control);
+    if (outcome.status === "unknown") {
       console.error(`No run ${id} in ${project.name}. grafeno-agent runs lists them.`);
       return 1;
     }
-    const live = liveness(store, id);
-    if (live.liveness !== "running") {
-      if (control === "cancel" && run.state !== "completed" && run.state !== "cancelled") {
-        for (const task of store.tasks(id)) {
-          if (task.state !== "completed" && task.state !== "cancelled") {
-            store.transition(id, task.id, "cancelled", { reason: "the run was cancelled" });
-          }
-        }
-        store.setRunState(id, "cancelled");
-        console.log(`${id} is cancelled (no process was running it).`);
-        return 0;
-      }
-      console.log(`No process runs ${id} now (${run.state}): there is nothing to ${control}.`);
-      return 0;
-    }
-    store.requestControl(id, control);
-    console.log(
-      control === "pause"
-        ? `Asked ${id} to pause: what runs finishes, nothing new starts.`
-        : `Asked ${id} to cancel: what runs is stopped.`,
-    );
+    console.log(outcome.message);
     return 0;
   } finally {
     store.close();
@@ -1245,11 +1225,13 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     case "web": {
       const { webCommand } = await import("./app/web-command.js");
+      const { realWebApi } = await import("./app/web-services.js");
       return webCommand(argv.slice(1), {
         say: (line) => {
           console.log(line);
         },
         version: version(),
+        api: () => realWebApi(version()),
       });
     }
     case "login":

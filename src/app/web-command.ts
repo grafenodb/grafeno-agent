@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { dataDir } from "../data-dir.js";
+import type { WebApi } from "../web/api.js";
 import { DeviceStore } from "../web/devices.js";
 import {
   pairingLinkFor,
@@ -18,6 +19,8 @@ export interface WebCommandIO {
   /** Resolves when the server should stop; default: Ctrl+C. */
   readonly until?: (server: WebServer) => Promise<void>;
   readonly env?: Record<string, string | undefined>;
+  /** The API over the agent's services (phase E2); without it, the server only pairs. */
+  readonly api?: () => WebApi;
 }
 
 export const webDevicesFile = (env: Record<string, string | undefined> = process.env): string =>
@@ -95,8 +98,14 @@ export async function webCommand(argv: readonly string[], io: WebCommandIO): Pro
   const open = argv.includes("--no-open") ? undefined : (io.open ?? openInBrowser);
 
   let server: WebServer;
+  const api = io.api?.();
   try {
-    server = await startWebServer({ port, devices, version: io.version });
+    server = await startWebServer({
+      port,
+      devices,
+      version: io.version,
+      ...(api ? { api } : {}),
+    });
   } catch (error) {
     if (error instanceof WebStartError && error.kind === "running") {
       // The running server reads the same file: a new code pairs this browser.
@@ -104,8 +113,10 @@ export async function webCommand(argv: readonly string[], io: WebCommandIO): Pro
       io.say(`${error.message} To pair a browser, open (once, within 15 minutes):`);
       io.say(`  ${link}`);
       open?.(link);
+      await api?.close();
       return 0;
     }
+    await api?.close();
     io.say(error instanceof Error ? error.message : String(error));
     return 1;
   }
@@ -117,6 +128,8 @@ export async function webCommand(argv: readonly string[], io: WebCommandIO): Pro
   io.say("A browser already paired just opens the address. Ctrl+C stops the server.");
   open?.(link);
   await (io.until ?? untilInterrupted)(server);
+  // What runs here stops with it: a chat turn is cancelled, a run paused (resume goes on).
+  await api?.close();
   await server.close();
   io.say("The web interface stopped.");
   return 0;

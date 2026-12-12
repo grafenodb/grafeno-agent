@@ -5,7 +5,7 @@ interface in the browser that can also be installed as a desktop app,
 like n8n: install the package with npm, open it in a browser, and work
 with the subscriptions of the agents on the user's own computer.
 
-Status: **E1 done** (2026-12-12); E2–E7 to build.
+Status: **E1 and E2 done** (2026-12-12); E3–E7 to build.
 
 ## What it is
 
@@ -121,7 +121,7 @@ starts only when the user says so.
 | Stage | What                                      | Accepted when                                                                                                                                                                                                                                    |
 | ----- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | E1    | The local server: listen, pair, check     | Tests show it listens on 127.0.0.1 only; refuses a request without the cookie, with a foreign `Host` or `Origin`, or with a used or wrong pairing code; keeps only hashes; a revoked device is refused; a taken port is reported, not replaced   |
-| E2    | The API over the services                 | Every endpoint tested against the fake model and a real git repository: a chat turn streams text and tool calls; an approval waits and is answered; a run is started, paused, resumed and cancelled; the permission engine decides as in the CLI |
+| E2    | The API over the services (done)          | Every endpoint tested against the fake model and a real git repository: a chat turn streams text and tool calls; an approval waits and is answered; a run is started, paused, resumed and cancelled; the permission engine decides as in the CLI |
 | E3    | The interface: conversation and approvals | Browser tests (Playwright) with the fake model: a turn with a tool call and an approval, cancel, reload keeps the conversation; keyboard only works; no errors in the console                                                                    |
 | E4    | The interface: runs, providers, memory    | Browser tests: a run's tasks change live; pause and cancel from the page; providers and usage shown as `/usage` shows them; the palace's rooms and a memory read                                                                                 |
 | E5    | Desktop: the PWA                          | The manifest is valid and the app installs in Edge; it opens in its own window, still paired; with the server down it says how to start it. Checked by hand on the user's PC with Smart App Control on: nothing is blocked                       |
@@ -162,6 +162,64 @@ starts only when the user says so.
     by port and holds only the device's secret; a program of the user's
     able to receive it could already read the data folder. A `Secure`,
     `__Host-` cookie needs HTTPS, which is not in this phase.
+
+- **E2, the API over the services (done, 2026-12-12).** `src/web/api.ts`
+  (`WebApi`), wired by `src/app/web-services.ts` to the same session the
+  terminal starts and to runs made as `grafeno-agent run` makes them; the
+  pause and cancel of a run not run here share `src/orchestrator/control.ts`
+  with the command line. Every endpoint needs the paired cookie, and every
+  change the server's own origin (E1).
+  - **Events:** `GET /api/events` streams Server-Sent Events, each with an
+    id. A browser that reconnects sends `Last-Event-ID` and gets what it
+    missed (the last 500 kept).
+  - **Chat:** `GET /api/state` (the project, provider, model, effort,
+    permission mode, the conversation, what waits); `POST /api/chat`
+    `{text}` streams `turn_started`, `memory`, `text`, `tool_call`,
+    `tool_result`, `turn_ended` or `turn_failed`; one message at a time
+    (409); `POST /api/chat/cancel`. Conversations: `GET /api/sessions`,
+    `POST /api/sessions/new`, `POST /api/sessions/<id>/resume`.
+    `POST /api/model` `{model?, effort?}`; `POST /api/permissions`
+    `{mode: ask|auto|skip|null, subagents?}`, for this session only, as
+    `/permissions` sets it.
+  - **Approvals:** the session's permission engine decides first, as in
+    the terminal; only what it would ask reaches the browser, as an
+    `approval` event with the tool, the call, the tool's own description
+    (a write's content) and why. `GET /api/approvals`,
+    `POST /api/approvals/<id>` `{allow}`, answered once. A cancelled turn
+    answers no to what it waited on. A run's questions (its policy) come
+    the same way.
+  - **Runs:** `GET /api/runs`, `GET /api/runs/<id>` (tasks and the report
+    the command line prints); `POST /api/runs/plan` `{request, settings?}`
+    returns the plan and nothing runs; `POST /api/runs/plan/<plan>/start`
+    starts it here, its tasks and state as `task`, `run`, `run_ended`
+    events. `pause`, `cancel`, `resume`, `replan` (then
+    `POST /api/runs/replan/<id>/apply`) and
+    `tasks/<task>/decide` `{verdict, note?}` under `/api/runs/<id>/`. One
+    run at a time in this server; a run another process runs is asked
+    through the store, as `grafeno-agent pause` does. Settings from the
+    browser are checked (`mode`, `workers` 1–8, `review`, `leader`).
+  - **Providers and memory:** `GET /api/providers`,
+    `POST /api/providers/<id>` `{enabled}` (the same switches as
+    `grafeno-agent providers enable|disable`); `GET /api/memory/palace`,
+    `GET /api/memory/recall?q=`.
+  - Stopping the server cancels a chat turn and pauses a run (`resume`
+    goes on), and answers no to what waits.
+  - Tests: `test/web/api.test.ts`, 12, over real HTTP, against the fake
+    model and a real git repository: pairing and origin; a turn streaming
+    a tool call and its result, and a reload getting the conversation and
+    the missed events; an approval held until answered, yes and no; the
+    permission engine (skip runs, auto runs what stays in the project,
+    leaving it is never allowed and nobody is asked); cancel, also while a
+    question waits; bad bodies; conversations; providers and memory; a run
+    planned, started and completed live; paused, resumed and completed,
+    and another cancelled; a person's decision. Mutation-checked: allowing
+    every call, a cancel leaving its question, two turns or two runs at
+    once, any leader setting, and no pairing check each fail a test.
+  - Checked for real: the built server, with Codex and the Grafeno
+    container, paired by `curl`. A message streamed its text; with the
+    session's mode set to ask, Codex's `write_file` waited as an approval,
+    was refused from the API, and the file was not written. The user's
+    agent-wide mode is `skip` (their setting), and the API showed it so.
 
 ## Not in this phase
 

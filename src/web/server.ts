@@ -5,6 +5,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { WebApi } from "./api.js";
 import type { Device, DeviceStore } from "./devices.js";
 import { PAGE_CSS, PAGE_HTML, PAGE_SCRIPT } from "./page.js";
 
@@ -27,6 +28,10 @@ export interface WebServerOptions {
   readonly port: number;
   readonly devices: DeviceStore;
   readonly version: string;
+  /** The API over the agent's services (phase E2); without it, only pairing. */
+  readonly api?: WebApi;
+  /** How often an event stream says it is alive. Default: 25 s. */
+  readonly keepAliveMs?: number;
 }
 
 export interface WebServer {
@@ -138,6 +143,41 @@ async function readBody(req: IncomingMessage, limit = 16_384): Promise<string> {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * Sends the API's events as Server-Sent Events. A browser that reconnects
+ * says the last one it got (Last-Event-ID, or ?after=) and gets what it missed.
+ */
+function stream(req: IncomingMessage, res: ServerResponse, api: WebApi, keepAliveMs: number): void {
+  res.writeHead(200, {
+    ...SECURITY_HEADERS,
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-store",
+    Connection: "keep-alive",
+  });
+  const last =
+    req.headers["last-event-id"] ??
+    new URL(req.url ?? "/", `http://${WEB_HOST}`).searchParams.get("after") ??
+    undefined;
+  const after = last === undefined || last === "" ? undefined : Number(last);
+  const stop = api.subscribe(
+    (event) => {
+      res.write(
+        `id: ${String(event.id)}\nevent: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`,
+      );
+    },
+    after !== undefined && Number.isInteger(after) && after >= 0 ? after : undefined,
+  );
+  // Said once it listens: a browser may send changes from here on without missing their events.
+  res.write(": connected\n\n");
+  const alive = setInterval(() => {
+    res.write(": alive\n\n");
+  }, keepAliveMs);
+  res.on("close", () => {
+    clearInterval(alive);
+    stop();
+  });
 }
 
 /** Asks whatever answers on the port whether it is this agent's web server. */
@@ -256,7 +296,33 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
         json(res, 200, { device });
         return;
       }
-      json(res, 404, { error: "Not found" });
+      const api = options.api;
+      if (!api) {
+        json(res, 404, { error: "Not found" });
+        return;
+      }
+      if (method === "GET" && path === "/api/events") {
+        stream(req, res, api, options.keepAliveMs ?? 25_000);
+        return;
+      }
+      let body: Record<string, unknown>;
+      if (reading) {
+        body = Object.fromEntries(new URL(req.url ?? "/", `http://${WEB_HOST}`).searchParams);
+      } else {
+        try {
+          const text = await readBody(req, 65_536);
+          const parsed: unknown = text.trim() === "" ? {} : JSON.parse(text);
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            throw new Error("not an object");
+          }
+          body = parsed as Record<string, unknown>;
+        } catch {
+          json(res, 400, { error: "Send a JSON object." });
+          return;
+        }
+      }
+      const answer = await api.route(method === "HEAD" ? "GET" : method, path, body);
+      json(res, answer.status, answer.body);
       return;
     }
     json(res, 404, { error: "Not found" });
