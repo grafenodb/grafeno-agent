@@ -1,10 +1,12 @@
 import { spawn, execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  copyFileSync,
   createWriteStream,
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -14,7 +16,7 @@ import { join } from "node:path";
 import { Grafeno } from "@grafenodb/client";
 
 /** The Grafeno release the agent includes. */
-export const INCLUDED_VERSION = "0.3.0";
+export const INCLUDED_VERSION = "0.10.1";
 /** Where the included Grafeno listens: not 7810, so that it never meets a Grafeno of the user's own. */
 export const INCLUDED_PORT = 7811;
 export const INCLUDED_URL = `http://127.0.0.1:${String(INCLUDED_PORT)}`;
@@ -31,20 +33,20 @@ interface Asset {
 const ASSETS: Readonly<Record<string, Asset>> = {
   "win32-x64": {
     file: "grafeno-x86_64-pc-windows-msvc.zip",
-    sha256: "5ea357790cc6a6d6b10ae3fc87dbfa16e20100b53488bdcf2f6977ac61679311",
-    size: 11_422_168,
+    sha256: "43bd75c06edcbe8bde0d6df303b0dfa79a5b33d43c462613ecbce5f10565c096",
+    size: 15_181_652,
     exe: "grafeno.exe",
   },
   "linux-x64": {
     file: "grafeno-x86_64-unknown-linux-musl.tar.gz",
-    sha256: "96c6095ea765f7c285652901310790436516ccaa54ec30306883772a513bc18d",
-    size: 10_617_400,
+    sha256: "2dfbeed104f8ef7670cb6429fa16938ed4bccfd9f0569e6c5d4389573a62dae7",
+    size: 14_025_681,
     exe: "grafeno",
   },
   "linux-arm64": {
     file: "grafeno-aarch64-unknown-linux-musl.tar.gz",
-    sha256: "b8fe67781517a584fb33bdd106d2d4eef5a695401a89ccc1d2ebc3a86bead844",
-    size: 9_699_721,
+    sha256: "1151be4d8afe941b9f0b15bbcf9873687eb68c4c47f5f27f8965f84df397fae8",
+    size: 12_738_816,
     exe: "grafeno",
   },
 };
@@ -195,16 +197,21 @@ export async function startIncluded(ownerToken: string, paths = includedPaths())
   }
   mkdirSync(paths.dir, { recursive: true });
   const log = openSync(paths.log, "a");
-  const child = spawn(
-    paths.bin,
-    ["serve", "--db", paths.db, "--addr", `127.0.0.1:${String(INCLUDED_PORT)}`],
-    {
-      detached: true,
-      stdio: ["ignore", log, log],
-      windowsHide: true,
-      env: { ...process.env, GRAFENO_TOKEN: ownerToken },
-    },
-  );
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn(
+      paths.bin,
+      ["serve", "--db", paths.db, "--addr", `127.0.0.1:${String(INCLUDED_PORT)}`],
+      {
+        detached: true,
+        stdio: ["ignore", log, log],
+        windowsHide: true,
+        env: { ...process.env, GRAFENO_TOKEN: ownerToken },
+      },
+    );
+  } catch (error) {
+    throw new Error(blockedProgram(error, paths.bin), { cause: error });
+  }
   child.unref();
   if (child.pid !== undefined) writeFileSync(paths.pid, String(child.pid));
   const deadline = Date.now() + 20_000;
@@ -216,6 +223,118 @@ export async function startIncluded(ownerToken: string, paths = includedPaths())
   const tail = existsSync(paths.log) ? readFileSync(paths.log, "utf8").slice(-600).trim() : "";
   throw new Error(
     `The included Grafeno did not start${tail ? `: ${tail}` : ""}. Log: ${paths.log}`,
+  );
+}
+
+/**
+ * Why the system would not run the included Grafeno, for the person. Seen on
+ * Windows 11 with Smart App Control on: it refuses programs that are not
+ * signed, as the release builds are not, and Node only says "UNKNOWN".
+ */
+export function blockedProgram(
+  error: unknown,
+  program: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code ?? "an error";
+  const base = `The system did not let the included Grafeno run (${code}): ${program}.`;
+  if (platform === "win32" && code === "UNKNOWN") {
+    return `${base} Windows Smart App Control (or another policy) blocks programs that are not signed, and the downloaded Grafeno is not. Install Grafeno with its own setup (grafeno-windows-x64-setup.exe, from the Grafeno releases), then use /palace to connect the agent to it.`;
+  }
+  return `${base} Check that it may be executed, or connect the agent to a Grafeno server with /palace.`;
+}
+
+/** The version of the Grafeno answering at a URL, or undefined when none answers. */
+export async function runningVersion(url: string): Promise<string | undefined> {
+  try {
+    const response = await fetch(`${url}/health`, { signal: AbortSignal.timeout(1500) });
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as { version?: unknown };
+    return typeof body.version === "string" ? body.version : "unknown";
+  } catch {
+    return undefined;
+  }
+}
+
+/** Versions of the included Grafeno already unpacked here, other than this release's. */
+export function olderInstalls(paths: IncludedPaths = includedPaths()): string[] {
+  if (!existsSync(paths.dir)) return [];
+  const exe = includedAsset()?.exe ?? "grafeno";
+  return readdirSync(paths.dir).filter(
+    (name) => name !== INCLUDED_VERSION && existsSync(join(paths.dir, name, exe)),
+  );
+}
+
+export interface EnsureOptions {
+  readonly paths?: IncludedPaths;
+  /** Told what happens, in a line, for the person. */
+  readonly say?: (line: string) => void;
+  /** For tests: what is asked of the system. */
+  readonly running?: (url: string) => Promise<string | undefined>;
+  readonly install?: (paths: IncludedPaths) => Promise<string>;
+  readonly start?: (ownerToken: string, paths: IncludedPaths) => Promise<string>;
+  readonly stop?: (paths: IncludedPaths) => boolean;
+}
+
+/**
+ * The included Grafeno running at this release's version, updating it when
+ * an older one was installed before:
+ *
+ * - this release already answers on its port: nothing to do;
+ * - an older one answers, started by this agent (its pid file): the new
+ *   build is downloaded and checked first, the old one is stopped, the
+ *   database is copied aside once (a newer Grafeno upgrades the file in
+ *   place, and the older could not read it again), and the new one starts;
+ * - another program answers on the port: it is left alone;
+ * - nothing answers and only an older build is here: the new one is
+ *   downloaded, the database copied aside, and it starts.
+ *
+ * The older builds are removed once the new one runs; the data stays.
+ */
+export async function ensureIncluded(
+  ownerToken: string,
+  options: EnsureOptions = {},
+): Promise<string> {
+  const paths = options.paths ?? includedPaths();
+  const running = options.running ?? runningVersion;
+  const install = options.install ?? ((p: IncludedPaths) => installIncluded({ paths: p }));
+  const start = options.start ?? startIncluded;
+  const stop = options.stop ?? stopIncluded;
+
+  const version = await running(INCLUDED_URL);
+  if (version === INCLUDED_VERSION) return INCLUDED_URL;
+  const older = olderInstalls(paths);
+  if (version !== undefined) {
+    // Something older answers: ours only if this agent started it.
+    if (!existsSync(paths.pid)) return INCLUDED_URL;
+    options.say?.(`Updating the included Grafeno from ${version} to ${INCLUDED_VERSION}…`);
+    await install(paths);
+    stop(paths);
+    const deadline = Date.now() + 15_000;
+    while ((await running(INCLUDED_URL)) !== undefined && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    keepCopy(paths, version);
+  } else if (!existsSync(paths.bin) && older.length > 0) {
+    options.say?.(`Updating the included Grafeno from ${older.join(", ")} to ${INCLUDED_VERSION}…`);
+    await install(paths);
+    keepCopy(paths, older.join("+"));
+  }
+  const url = await start(ownerToken, paths);
+  for (const name of olderInstalls(paths)) {
+    rmSync(join(paths.dir, name), { recursive: true, force: true });
+  }
+  return url;
+}
+
+/** A copy of the database before a newer Grafeno first opens it, made once per release. */
+function keepCopy(paths: IncludedPaths, from: string): void {
+  const copy = `${paths.db}.before-${INCLUDED_VERSION}`;
+  if (!existsSync(paths.db) || existsSync(copy)) return;
+  copyFileSync(paths.db, copy);
+  writeFileSync(
+    `${copy}.txt`,
+    `A copy of the database made by Grafeno ${from}, before ${INCLUDED_VERSION} opened it.\n`,
   );
 }
 

@@ -71,7 +71,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.4.0",
-    "@grafenodb/client": "^0.2.2",
+    "@grafenodb/client": "^0.7.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fflate": "0.8.2",
     "ink": "^8.0.0",

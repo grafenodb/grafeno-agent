@@ -12,7 +12,7 @@ permissions:
 
 env:
   # The Grafeno release the evaluation runs against.
-  GRAFENO_VERSION: v0.3.0
+  GRAFENO_VERSION: v0.10.1
 
 jobs:
   check:

@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- **Grafeno 0.10.1**: the included Grafeno is now 0.10.1 (it was 0.3.0),
+  each build checked against the SHA-256 published with the release, and
+  the client is `@grafenodb/client` 0.7.0 (it was 0.2.2). Both are
+  compatible with what the agent used: the new tools' parameters and
+  client fields are optional, and the HTTP API is still version 1. A
+  server of 0.3 or later still works.
+- **The included Grafeno updates itself**: an older release that the agent
+  installed and started is replaced on the next start. The new build is
+  downloaded and checked first, the old one is stopped, the database is
+  copied aside once (`memory.redb.before-0.10.1`, because a newer Grafeno
+  upgrades the file in place and an older one could not read it again),
+  and the new one starts on the same data. A Grafeno on the port that the
+  agent did not start is left alone. Before, an existing user would have
+  been told the included Grafeno was "not installed yet".
+- **A blocked program is explained**: when Windows will not run the
+  downloaded Grafeno (Smart App Control refuses programs that are not
+  signed, and Node only says `UNKNOWN`), the agent says so and how to go
+  on: Grafeno's own setup, then `/palace` to connect to it.
+- **Evaluations on any Grafeno release**: `GRAFENO_IMAGE` (such as
+  `ghcr.io/grafenodb/grafeno:0.10.1`) runs each evaluation's Grafeno as a
+  container, with its port on 127.0.0.1 only. CI evaluates against 0.10.1.
+
 ## 0.3.0 (2026-11-18)
 
 - **Sessions in tabs**: one window holds several sessions at once, a

@@ -18,6 +18,7 @@ import type { Embedder } from "../embed/types.js";
 import {
   includedAsset,
   includedInstalled,
+  ensureIncluded,
   installIncluded,
   makeAgentKey,
   newOwnerToken,
@@ -210,7 +211,12 @@ export async function prepareGrafeno(config: Config, env = process.env): Promise
   if (config.grafenoMode !== "included") return config;
   const owner = env.GRAFENO_OWNER_TOKEN?.trim();
   if (!owner) throw new Error("The included Grafeno has no owner token yet: /palace sets it up.");
-  const url = await startIncluded(owner);
+  // Started, and updated first when an older release was installed before.
+  const url = await ensureIncluded(owner, {
+    say: (line) => {
+      console.error(line);
+    },
+  });
   const shared = config.sharedNamespace ?? config.namespace;
   if (!config.projectEntry || !config.agentKey) return config;
   const me = await new Grafeno({ url, token: config.agentKey }).whoami().catch(() => undefined);

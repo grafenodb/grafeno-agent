@@ -1328,15 +1328,16 @@ its key. `grafeno-agent check` shows the name it works under.
 
 ## Troubleshooting
 
-| Message                                           | What to do                                                            |
-| ------------------------------------------------- | --------------------------------------------------------------------- |
-| `GRAFENO_AGENT_KEY is not set`                    | `grafeno-agent init`, then put the key in the settings file           |
-| `Grafeno does not answer at …`                    | Start the Grafeno server (on Windows, the service `grafeno`)          |
-| `Grafeno refused the agent's key`                 | The key is wrong, revoked or expired: ask for a new one               |
-| `The agent's key may not use namespace …`         | The key needs `--grant <namespace>:write`, or set `GRAFENO_NAMESPACE` |
-| `… may not make or use the project's namespace …` | Projects need `--grant '<namespace>*:admin'` on the agent's key       |
-| `Claude Code was not found` / `is not signed in`  | Install Claude Code, run `claude`, sign in with `/login`              |
-| `The Claude plan's usage limit is reached`        | Wait until the time it says; the agent does not work around it        |
+| Message                                           | What to do                                                                                                                            |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `GRAFENO_AGENT_KEY is not set`                    | `grafeno-agent init`, then put the key in the settings file                                                                           |
+| `Grafeno does not answer at …`                    | Start the Grafeno server (on Windows, the service `grafeno`)                                                                          |
+| `Grafeno refused the agent's key`                 | The key is wrong, revoked or expired: ask for a new one                                                                               |
+| `The agent's key may not use namespace …`         | The key needs `--grant <namespace>:write`, or set `GRAFENO_NAMESPACE`                                                                 |
+| `… may not make or use the project's namespace …` | Projects need `--grant '<namespace>*:admin'` on the agent's key                                                                       |
+| `Claude Code was not found` / `is not signed in`  | Install Claude Code, run `claude`, sign in with `/login`                                                                              |
+| `The Claude plan's usage limit is reached`        | Wait until the time it says; the agent does not work around it                                                                        |
+| `The system did not let the included Grafeno run` | Windows Smart App Control blocks the downloaded build, which is not signed: install Grafeno with its setup and connect with `/palace` |
 
 ## How it works
 
@@ -1358,7 +1359,7 @@ npm test                 # unit tests: no server, no model usage
 npm run chat             # the agent from the source (reads ./.env)
 npm run test:live        # against the Grafeno server in .env
 npm run test:live:model  # the model contract on real Claude (spends a little plan usage)
-npm run eval             # the evaluation suite on the fake model (needs `grafeno` or GRAFENO_BIN)
+npm run eval             # the evaluation suite on the fake model (needs `grafeno`, GRAFENO_BIN, or GRAFENO_IMAGE=ghcr.io/grafenodb/grafeno:0.10.1 with Docker)
 npm run eval:real        # the same suite on Claude Haiku (spends plan usage)
 npm run eval:agents      # several agents on one task at once (fake model, Grafeno in memory)
 npm run eval:orchestration  # workers of a run sharing memory (fake model, Grafeno in memory)
