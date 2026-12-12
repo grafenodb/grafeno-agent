@@ -305,6 +305,28 @@ starts only when the user says so.
     history. Found: a long request filled the run list (now three lines),
     the header squeezed the project and model into a column, and twenty
     providers that cannot work here hid the two that can.
+  - **The layout, after E4 (asked by the user, 2026-12-12):** the page
+    follows a desktop agent app's arrangement, with what Grafeno Agent
+    has: a sidebar (New conversation, Search, Runs, Providers, Memory, and
+    the project's conversations, taken up with a click, searched by
+    title); the conversation in a centered column (your messages as
+    bubbles, replies as Markdown, a turn's actions folded as "Ran N
+    actions"); a rounded composer with the provider, model, effort and
+    permission mode under it; and a side panel: Environment (this
+    computer, the project and its folder, the git branch, Memory), Context
+    (tokens and turns, read again after each turn; a percent when the
+    provider says its window) and Changes (the working tree against HEAD,
+    and new files, from `GET /api/changes`, which only reads). Both side
+    columns can be hidden. No account: it runs on this computer.
+  - **Markdown** (`ui/src/markdown.tsx`): paragraphs, headings, lists,
+    quotes, fenced code, inline code, bold, italics and links, built as
+    React elements and never as HTML, so a reply cannot put markup or
+    script in the page; only http and https links open
+    (`test/web/markdown.test.ts`).
+  - New in the API: the state's `path` and `branch`; `GET /api/models`;
+    `GET /api/changes`. Tests: 13 browser tests, 14 API tests;
+    mutation-checked (links, folding, the context's refresh, taking up a
+    conversation, untracked files).
   - Not used yet: Grafeno's collaboration tools (tasks under leases,
     goals, `events_sync`). The orchestrator keeps its own store; whether
     workers should claim their tasks in Grafeno is a separate decision.

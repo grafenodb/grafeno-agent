@@ -3,6 +3,8 @@ import { ApiError, get, pairFromAddress, post } from "./api.js";
 import { Memory } from "./Memory.js";
 import { Providers } from "./Providers.js";
 import { Runs } from "./Runs.js";
+import { Icon, type IconName } from "./Icon.js";
+import { Markdown } from "./markdown.js";
 import {
   apply,
   fromState,
@@ -174,7 +176,7 @@ export function App() {
   }
 
   return (
-    <Conversation
+    <Shell
       state={phase.state}
       view={view}
       connected={connected}
@@ -186,7 +188,52 @@ export function App() {
   );
 }
 
-function Conversation(props: {
+interface Conversation {
+  readonly id: string;
+  readonly title: string;
+  readonly updated: string;
+  readonly messages: number;
+}
+
+interface Changes {
+  readonly files: readonly {
+    readonly path: string;
+    readonly added: number;
+    readonly removed: number;
+    readonly status: string;
+  }[];
+  readonly added: number;
+  readonly removed: number;
+}
+
+const VIEW_ICONS: Record<Section, IconName> = {
+  conversation: "chat",
+  runs: "runs",
+  providers: "providers",
+  memory: "memory",
+};
+
+/** Items in a row that are tool calls fold into one line, as "Ran 3 actions". */
+type Block =
+  | { readonly kind: "item"; readonly item: Item }
+  | { readonly kind: "tools"; readonly key: string; readonly items: readonly Item[] };
+
+function blocks(items: readonly Item[]): Block[] {
+  const out: Block[] = [];
+  for (const item of items) {
+    const last = out.at(-1);
+    if (item.kind === "tool" && last?.kind === "tools") {
+      out[out.length - 1] = { ...last, items: [...last.items, item] };
+    } else if (item.kind === "tool") {
+      out.push({ kind: "tools", key: item.key, items: [item] });
+    } else {
+      out.push({ kind: "item", item });
+    }
+  }
+  return out;
+}
+
+function Shell(props: {
   state: ServerState;
   view: View;
   connected: boolean;
@@ -197,15 +244,9 @@ function Conversation(props: {
 }) {
   const { state, view, connected, problem, act, reload, runTick } = props;
   const [section, setSection] = useState<Section>("conversation");
-  const [mode, setMode] = useState(
-    state.permissions.scope === "agent" ? "" : state.permissions.mode,
-  );
+  const [sidebar, setSidebar] = useState(true);
+  const [panel, setPanel] = useState(true);
   const composer = useRef<HTMLTextAreaElement>(null);
-  const end = useRef<HTMLLIElement>(null);
-
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
-  }, [view.items]);
 
   const status = !connected
     ? "The connection to the agent was lost: reconnecting…"
@@ -215,133 +256,462 @@ function Conversation(props: {
         ? "The agent is answering…"
         : "";
 
-  const changeMode = (value: string) => {
-    setMode(value);
-    void act(() => post("/api/permissions", { mode: value === "" ? null : value }));
+  const title =
+    section === "conversation"
+      ? state.conversation.title ||
+        // A new conversation is named by its first message, as the sidebar lists it.
+        view.items.find((item) => item.kind === "user")?.text.split("\n")[0] ||
+        "New conversation"
+      : (SECTIONS.find(([id]) => id === section)?.[1] ?? "");
+
+  return (
+    <div
+      className={`shell${sidebar ? "" : " no-sidebar"}${panel && section === "conversation" ? "" : " no-panel"}`}
+    >
+      {sidebar && (
+        <Sidebar
+          state={state}
+          view={view}
+          section={section}
+          show={setSection}
+          act={act}
+          reload={reload}
+          connected={connected}
+          hide={() => {
+            setSidebar(false);
+          }}
+        />
+      )}
+      <div className="main">
+        <header className="top">
+          {!sidebar && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Show the sidebar"
+              onClick={() => {
+                setSidebar(true);
+              }}
+            >
+              <Icon name="sidebar" />
+            </button>
+          )}
+          <h1 className="title">{title}</h1>
+          {section === "conversation" && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={panel ? "Hide the side panel" : "Show the side panel"}
+              aria-pressed={panel}
+              onClick={() => {
+                setPanel(!panel);
+              }}
+            >
+              <Icon name="panel" />
+            </button>
+          )}
+        </header>
+
+        {section === "runs" && (
+          <main className="page">
+            <Runs tick={runTick} act={act} />
+          </main>
+        )}
+        {section === "providers" && (
+          <main className="page">
+            <Providers act={act} />
+          </main>
+        )}
+        {section === "memory" && (
+          <main className="page">
+            <Memory act={act} />
+          </main>
+        )}
+        {section === "conversation" && (
+          <main className="conversation">
+            <ol className="log" role="log" aria-label="Conversation" aria-live="polite">
+              {view.items.length === 0 && (
+                <li className="empty">Write what you want done in {state.project}.</li>
+              )}
+              {blocks(view.items).map((block) =>
+                block.kind === "item" ? (
+                  <Message key={block.item.key} item={block.item} />
+                ) : block.items.length === 1 && block.items[0] ? (
+                  <Message key={block.key} item={block.items[0]} />
+                ) : (
+                  <ToolGroup key={block.key} items={block.items} />
+                ),
+              )}
+              <End items={view.items} />
+            </ol>
+          </main>
+        )}
+
+        <footer className="bottom">
+          {view.approvals.map((approval, i) => (
+            <ApprovalCard
+              key={approval.id}
+              approval={approval}
+              focus={i === 0}
+              answer={(allow) => {
+                void act(() =>
+                  post(`/api/approvals/${encodeURIComponent(approval.id)}`, { allow }),
+                );
+                if (section === "conversation") composer.current?.focus();
+              }}
+            />
+          ))}
+          <p className="status" role="status">
+            {status}
+          </p>
+          {problem && (
+            <p className="problem" role="alert">
+              {problem}
+            </p>
+          )}
+          {section === "conversation" && (
+            <Composer
+              inputRef={composer}
+              busy={view.busy}
+              state={state}
+              act={act}
+              reload={reload}
+              send={(text) => act(() => post("/api/chat", { text }))}
+              stop={() => {
+                void act(() => post("/api/chat/cancel"));
+              }}
+            />
+          )}
+        </footer>
+      </div>
+      {panel && section === "conversation" && (
+        <SidePanel
+          state={state}
+          busy={view.busy}
+          showMemory={() => {
+            setSection("memory");
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Keeps the newest message in sight as the conversation grows. */
+function End(props: { items: readonly Item[] }) {
+  const end = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [props.items]);
+  return <li ref={end} className="end" aria-hidden="true" />;
+}
+
+function Sidebar(props: {
+  state: ServerState;
+  view: View;
+  section: Section;
+  show: (section: Section) => void;
+  act: (run: () => Promise<unknown>) => Promise<void>;
+  reload: () => Promise<void>;
+  connected: boolean;
+  hide: () => void;
+}) {
+  const { state, view, section, show, act, reload, connected } = props;
+  const [conversations, setConversations] = useState<readonly Conversation[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(true);
+  const current = state.conversation.id;
+
+  useEffect(() => {
+    void act(async () => {
+      setConversations((await get<{ sessions: Conversation[] }>("/api/sessions")).sessions);
+    });
+    // Read again when a conversation starts, changes, or a turn ends.
+  }, [act, current, view.busy]);
+
+  const shown = conversations.filter(
+    (c) => query.trim() === "" || c.title.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const go = (run: () => Promise<unknown>) => {
+    void act(async () => {
+      await run();
+      await reload();
+      show("conversation");
+    });
   };
 
   return (
-    <div className="app">
-      <header className="bar">
-        <h1>Grafeno Agent</h1>
-        <nav aria-label="Views" className="views">
-          {SECTIONS.map(([id, label]) => (
+    <nav className="sidebar" aria-label="Sidebar">
+      <div className="sidebar-top">
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Hide the sidebar"
+          onClick={props.hide}
+        >
+          <Icon name="sidebar" />
+        </button>
+        <span className="brand">Grafeno Agent</span>
+      </div>
+      <ul className="side-actions">
+        <li>
+          <button
+            type="button"
+            className="side-item"
+            disabled={view.busy}
+            onClick={() => {
+              go(() => post("/api/sessions/new"));
+            }}
+          >
+            <Icon name="plus" /> New conversation
+          </button>
+        </li>
+        <li>
+          <button
+            type="button"
+            className="side-item"
+            aria-expanded={searching}
+            onClick={() => {
+              setSearching(!searching);
+              setQuery("");
+            }}
+          >
+            <Icon name="search" /> Search
+          </button>
+        </li>
+        {SECTIONS.filter(([id]) => id !== "conversation").map(([id, label]) => (
+          <li key={id}>
             <button
-              key={id}
               type="button"
+              className="side-item"
               aria-current={section === id ? "page" : undefined}
               onClick={() => {
-                setSection(id);
+                show(id);
               }}
             >
-              {label}
+              <Icon name={VIEW_ICONS[id]} /> {label}
               {id === "runs" && view.approvals.some((a) => a.kind === "run") ? " •" : ""}
             </button>
-          ))}
-        </nav>
-        <p className="where">
-          <span title="Project">{state.project}</span>
-          <span aria-hidden="true"> · </span>
-          <span title="Model">
-            {state.provider.name}, {state.model}
-            {state.effort ? ` (${state.effort})` : ""}
-          </span>
-        </p>
-        {section === "conversation" && (
-          <>
-            <label className="mode">
-              Permissions
-              <select
-                value={mode}
-                onChange={(e) => {
-                  changeMode(e.target.value);
-                }}
-              >
-                <option value="">Agent default</option>
-                {Object.entries(PERMISSION_LABELS).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              disabled={view.busy}
-              onClick={() => {
-                void act(async () => {
-                  await post("/api/sessions/new");
-                  await reload();
-                });
-              }}
-            >
-              New conversation
-            </button>
-          </>
-        )}
-      </header>
-
-      {section === "runs" && (
-        <main className="page">
-          <Runs tick={runTick} act={act} />
-        </main>
-      )}
-      {section === "providers" && (
-        <main className="page">
-          <Providers act={act} />
-        </main>
-      )}
-      {section === "memory" && (
-        <main className="page">
-          <Memory act={act} />
-        </main>
-      )}
-      {section === "conversation" && (
-        <main className="conversation">
-          <ol className="log" role="log" aria-label="Conversation" aria-live="polite">
-            {view.items.length === 0 && (
-              <li className="empty">Write what you want done in {state.project}.</li>
-            )}
-            {view.items.map((item) => (
-              <Message key={item.key} item={item} />
-            ))}
-            <li ref={end} className="end" aria-hidden="true" />
-          </ol>
-        </main>
-      )}
-
-      <footer className="bottom">
-        {view.approvals.map((approval, i) => (
-          <ApprovalCard
-            key={approval.id}
-            approval={approval}
-            focus={i === 0}
-            answer={(allow) => {
-              void act(() => post(`/api/approvals/${encodeURIComponent(approval.id)}`, { allow }));
-              if (section === "conversation") composer.current?.focus();
+          </li>
+        ))}
+      </ul>
+      {searching && (
+        <div className="side-search">
+          <label htmlFor="conversation-query" className="hidden">
+            Search conversations
+          </label>
+          <input
+            id="conversation-query"
+            type="search"
+            autoFocus
+            placeholder="Search conversations"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
             }}
           />
-        ))}
-        <p className="status" role="status">
-          {status}
-        </p>
-        {problem && (
-          <p className="problem" role="alert">
-            {problem}
+        </div>
+      )}
+      <div className="side-group">
+        <button
+          type="button"
+          className="group-title"
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          {state.project} <Icon name={open ? "down" : "chevron"} className="small" />
+        </button>
+        {open && (
+          <ul className="conversations" aria-label={`Conversations in ${state.project}`}>
+            {shown.length === 0 && (
+              <li className="muted side-note">
+                {query ? "Nothing matches." : "No conversations yet."}
+              </li>
+            )}
+            {shown.map((c) => (
+              <li key={c.id}>
+                <button
+                  type="button"
+                  className="side-item conversation-item"
+                  aria-current={section === "conversation" && c.id === current ? "page" : undefined}
+                  disabled={view.busy && c.id !== current}
+                  title={c.title}
+                  onClick={() => {
+                    if (c.id === current) show("conversation");
+                    else go(() => post(`/api/sessions/${encodeURIComponent(c.id)}/resume`));
+                  }}
+                >
+                  {c.title || "New conversation"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <p className="side-foot">
+        <span className={`dot${connected ? " on" : ""}`} aria-hidden="true" />
+        {connected ? "This computer" : "Reconnecting…"}
+      </p>
+    </nav>
+  );
+}
+
+function SidePanel(props: { state: ServerState; busy: boolean; showMemory: () => void }) {
+  const { state, busy, showMemory } = props;
+  const [changes, setChanges] = useState<Changes | undefined>();
+  const [session, setSession] = useState(state.session);
+
+  useEffect(() => {
+    // What the work changed, read again after each turn.
+    if (busy) return;
+    let gone = false;
+    void get<Changes>("/api/changes").then(
+      (read) => {
+        if (!gone) setChanges(read);
+      },
+      () => undefined,
+    );
+    // The context a turn used shows once it ends.
+    void get<ServerState>("/api/state").then(
+      (read) => {
+        if (!gone) setSession(read.session);
+      },
+      () => undefined,
+    );
+    return () => {
+      gone = true;
+    };
+  }, [busy, state.conversation.id]);
+
+  const context = session?.context;
+  const turns = session?.turns ?? 0;
+  const percent =
+    context?.window && context.window > 0
+      ? Math.min(100, Math.round((context.used / context.window) * 100))
+      : undefined;
+
+  return (
+    <aside className="side-panel" aria-label="Environment">
+      <section aria-labelledby="env-heading">
+        <h2 id="env-heading">Environment</h2>
+        <ul className="env">
+          <li>
+            <Icon name="computer" /> This computer
+          </li>
+          <li title={state.path}>
+            <Icon name="folder" /> {state.project}
+            {state.path && <span className="muted"> · {state.path}</span>}
+          </li>
+          {state.branch && (
+            <li>
+              <Icon name="branch" /> {state.branch}
+            </li>
+          )}
+          <li>
+            <button type="button" className="side-item" onClick={showMemory}>
+              <Icon name="memory" /> Memory
+            </button>
+          </li>
+        </ul>
+      </section>
+      <section aria-labelledby="context-heading">
+        <h2 id="context-heading" className="row">
+          Context
+          <span className="muted">{percent === undefined ? "" : `${String(percent)} %`}</span>
+        </h2>
+        {context ? (
+          <>
+            {percent !== undefined && (
+              <meter
+                className="context-meter"
+                min={0}
+                max={100}
+                low={70}
+                high={90}
+                optimum={0}
+                value={percent}
+                aria-label="Context used"
+              />
+            )}
+            <p className="muted">
+              {compactNumber(context.used)}
+              {context.window ? ` of ${compactNumber(context.window)}` : ""} tokens · {turns} turn
+              {turns === 1 ? "" : "s"}
+            </p>
+          </>
+        ) : (
+          <p className="muted">
+            {turns === 0
+              ? "Nothing sent yet."
+              : `${String(turns)} turn${turns === 1 ? "" : "s"} · the provider did not say how full the context is.`}
           </p>
         )}
-        {section === "conversation" && (
-          <Composer
-            inputRef={composer}
-            busy={view.busy}
-            send={(text) => act(() => post("/api/chat", { text }))}
-            stop={() => {
-              void act(() => post("/api/chat/cancel"));
-            }}
-          />
+      </section>
+      <section aria-labelledby="changes-heading">
+        <h2 id="changes-heading">Changes</h2>
+        {changes === undefined ? (
+          <p className="muted">Reading git…</p>
+        ) : changes.files.length === 0 ? (
+          <p className="muted">No changes in the project.</p>
+        ) : (
+          <details className="changes">
+            <summary>
+              <Icon name="changes" /> {changes.files.length} file
+              {changes.files.length === 1 ? "" : "s"}{" "}
+              <span className="added">+{changes.added}</span>{" "}
+              <span className="removed">−{changes.removed}</span>
+            </summary>
+            <ul>
+              {changes.files.map((f) => (
+                <li key={f.path} title={f.path}>
+                  <span className="file">{f.path}</span>{" "}
+                  {f.status === "new" ? (
+                    <span className="added">new</span>
+                  ) : (
+                    <>
+                      <span className="added">+{f.added}</span>{" "}
+                      <span className="removed">−{f.removed}</span>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
-      </footer>
-    </div>
+      </section>
+    </aside>
+  );
+}
+
+const compactNumber = (n: number) =>
+  n >= 1_000_000
+    ? `${(n / 1_000_000).toFixed(1)}M`
+    : n >= 1000
+      ? `${(n / 1000).toFixed(1)}k`
+      : String(n);
+
+function ToolGroup(props: { items: readonly Item[] }) {
+  const { items } = props;
+  const pending = items.some((i) => i.kind === "tool" && i.pending);
+  const failed = items.filter((i) => i.kind === "tool" && i.failed).length;
+  return (
+    <li className="tool-group">
+      <details open={pending}>
+        <summary>
+          {pending ? "Running" : "Ran"} {items.length} actions
+          {failed > 0 ? ` (${String(failed)} failed)` : ""}{" "}
+          <Icon name="chevron" className="small" />
+        </summary>
+        <ol>
+          {items.map((item) => (
+            <Message key={item.key} item={item} />
+          ))}
+        </ol>
+      </details>
+    </li>
   );
 }
 
@@ -359,7 +729,9 @@ function Message({ item }: { item: Item }) {
         <li className="message assistant" aria-busy={item.streaming}>
           <span className="who">Agent</span>
           {/* A reply after a tool call often starts with blank lines. */}
-          <p>{item.text.trimStart()}</p>
+          <div className="md">
+            <Markdown text={item.text.trimStart()} />
+          </div>
         </li>
       );
     case "tool":
@@ -427,11 +799,28 @@ function ApprovalCard(props: {
 function Composer(props: {
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
   busy: boolean;
+  state: ServerState;
+  act: (run: () => Promise<unknown>) => Promise<void>;
+  reload: () => Promise<void>;
   send: (text: string) => Promise<void>;
   stop: () => void;
 }) {
-  const { inputRef, busy, send, stop } = props;
+  const { inputRef, busy, state, act, reload, send, stop } = props;
   const [text, setText] = useState("");
+  const [models, setModels] = useState<readonly { id: string; name: string }[]>([]);
+  const [mode, setMode] = useState(
+    state.permissions.scope === "agent" ? "" : state.permissions.mode,
+  );
+
+  useEffect(() => {
+    void get<{ models: { id: string; name: string }[] }>("/api/models").then(
+      (read) => {
+        setModels(read.models);
+      },
+      () => undefined,
+    );
+  }, [state.provider.id]);
+
   const submit = () => {
     const message = text.trim();
     if (message === "" || busy) return;
@@ -447,38 +836,113 @@ function Composer(props: {
       stop();
     }
   };
+  const choose = (body: Record<string, unknown>) => {
+    void act(async () => {
+      await post("/api/model", body);
+      await reload();
+    });
+  };
+  // The model in use is listed even when the provider's list does not name it.
+  const options = models.some((m) => m.id === state.model)
+    ? models
+    : [{ id: state.model, name: state.model }, ...models];
+  const efforts = state.efforts ?? [];
+
   return (
-    <form
-      className="composer"
-      onSubmit={(e) => {
-        e.preventDefault();
-        submit();
-      }}
-    >
-      <label htmlFor="message" className="hidden">
-        Message
-      </label>
-      <textarea
-        id="message"
-        ref={inputRef}
-        autoFocus
-        rows={3}
-        value={text}
-        placeholder="Message the agent (Enter sends, Shift+Enter is a new line)"
-        onChange={(e) => {
-          setText(e.target.value);
+    <div className="composer-wrap">
+      <form
+        className="composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit();
         }}
-        onKeyDown={keys}
-      />
-      {busy ? (
-        <button type="button" onClick={stop}>
-          Stop
-        </button>
-      ) : (
-        <button type="submit" className="primary" disabled={text.trim() === ""}>
-          Send
-        </button>
-      )}
-    </form>
+      >
+        <label htmlFor="message" className="hidden">
+          Message
+        </label>
+        <textarea
+          id="message"
+          ref={inputRef}
+          autoFocus
+          rows={2}
+          value={text}
+          placeholder={`Message the agent in ${state.project} (Enter sends, Shift+Enter is a new line)`}
+          onChange={(e) => {
+            setText(e.target.value);
+          }}
+          onKeyDown={keys}
+        />
+        {busy ? (
+          <button type="button" className="round" aria-label="Stop" onClick={stop}>
+            <Icon name="stop" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            className="round primary"
+            aria-label="Send"
+            disabled={text.trim() === ""}
+          >
+            <Icon name="send" />
+          </button>
+        )}
+      </form>
+      <div className="composer-bar">
+        <span className="muted provider-name">{state.provider.name}</span>
+        <label className="pick" title={state.provider.name}>
+          <span className="hidden">Model</span>
+          <select
+            value={state.model}
+            disabled={busy}
+            onChange={(e) => {
+              choose({ model: e.target.value });
+            }}
+          >
+            {options.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {efforts.length > 0 && (
+          <label className="pick">
+            <span className="hidden">Effort</span>
+            <select
+              value={state.effort ?? ""}
+              disabled={busy}
+              onChange={(e) => {
+                choose({ effort: e.target.value });
+              }}
+            >
+              {state.effort === null && <option value="">Default effort</option>}
+              {efforts.map((effort) => (
+                <option key={effort} value={effort}>
+                  {effort}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className="pick">
+          <span className="hidden">Permissions</span>
+          <select
+            value={mode}
+            onChange={(e) => {
+              const value = e.target.value;
+              setMode(value);
+              void act(() => post("/api/permissions", { mode: value === "" ? null : value }));
+            }}
+          >
+            <option value="">Agent default</option>
+            {Object.entries(PERMISSION_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+    </div>
   );
 }

@@ -484,6 +484,26 @@ describe("the web API", { timeout: 60_000 }, () => {
     expect(Array.isArray((recalled.body.data as { results: unknown }).results)).toBe(true);
   });
 
+  it("says the project's folder and branch, its models, and what the work changed", async () => {
+    const state = await call("/api/state");
+    expect(state.body.path).toBe(repo);
+    expect(state.body.branch).toBe("main");
+    expect(Array.isArray((await call("/api/models")).body.models)).toBe(true);
+    expect((await call("/api/changes")).body).toEqual({ files: [], added: 0, removed: 0 });
+    writeFileSync(join(repo, "README.md"), "# Changed\nTwice\n");
+    writeFileSync(join(repo, "fresh.txt"), "f\n");
+    const changed = await call("/api/changes");
+    expect(changed.body).toEqual({
+      files: [
+        { path: "README.md", added: 2, removed: 1, status: "modified" },
+        { path: "fresh.txt", added: 0, removed: 0, status: "new" },
+      ],
+      added: 2,
+      removed: 1,
+    });
+    expect((await call("/api/changes", { body: {} })).status).toBe(404);
+  });
+
   it("reads the memory only through Grafeno's reading tools", async () => {
     const reads: [string, string, Record<string, unknown>][] = [
       ["/api/memory/rooms/r1", "palace_enter", { room: "r1" }],

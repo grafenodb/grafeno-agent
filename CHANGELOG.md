@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The web interface's new layout.** A sidebar with the views and the
+  project's conversations (taken up with a click, searched by title); the
+  conversation in a centered column, with replies shown as Markdown and a
+  turn's actions folded; a composer with the model, effort and
+  permissions under it; and a side panel with the environment (project,
+  folder, git branch), the context used and what the work changed in the
+  project.
 - **The web interface: runs, providers and memory** (phase E4). Runs are
   planned, started and followed live from the page; paused, resumed,
   cancelled and replanned; a task held in review is approved, sent back

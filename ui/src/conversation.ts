@@ -47,6 +47,14 @@ export interface Entry {
 /** What `GET /api/state` answers, as far as this view needs it. */
 export interface ServerState {
   readonly project: string;
+  /** The project's folder, and its git branch when it has one. */
+  readonly path?: string;
+  readonly branch?: string | null;
+  readonly efforts?: readonly string[];
+  readonly session?: {
+    readonly turns: number;
+    readonly context: { readonly used: number; readonly window?: number } | null;
+  };
   readonly provider: { readonly id: string; readonly name: string };
   readonly model: string;
   readonly effort: string | null;
@@ -54,7 +62,11 @@ export interface ServerState {
   readonly busy: boolean;
   readonly turn: string | null;
   readonly approvals: readonly Approval[];
-  readonly conversation: { readonly id: string; readonly entries: readonly Entry[] };
+  readonly conversation: {
+    readonly id: string;
+    readonly title?: string;
+    readonly entries: readonly Entry[];
+  };
   readonly lastEvent: number;
 }
 

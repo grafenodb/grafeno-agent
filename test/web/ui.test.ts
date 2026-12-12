@@ -187,7 +187,8 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
   afterAll(async () => {
     await browser?.close();
     rmSync(ui, { recursive: true, force: true });
-  });
+    // Closing the browser takes a while on a busy machine.
+  }, 30_000);
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "ga-ui-"));
@@ -380,12 +381,14 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
 
     await page.reload();
     await page.getByText("First answer.").waitFor();
-    expect(await page.getByText("Hello", { exact: true }).count()).toBe(1);
+    // Once in the conversation (its title shows in the sidebar and the header too).
+    const log = page.getByRole("log");
+    expect(await log.getByText("Hello", { exact: true }).count()).toBe(1);
     // The question still waits, and answering it after the reload finishes the turn.
     await page.getByRole("button", { name: "Allow" }).click();
     await page.getByText("Later.", { exact: true }).waitFor();
     expect(existsSync(join(repo, "later.txt"))).toBe(true);
-    expect(await page.getByText("Write later.txt", { exact: true }).count()).toBe(1);
+    expect(await log.getByText("Write later.txt", { exact: true }).count()).toBe(1);
   });
 
   it("changes the session's permission mode: skip runs without asking", async () => {
@@ -406,6 +409,58 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     await page.getByText("Done.", { exact: true }).waitFor();
     expect(existsSync(join(repo, "s.txt"))).toBe(true);
     expect(await page.getByRole("button", { name: "Allow" }).count()).toBe(0);
+  });
+
+  it("lists the project's conversations in the sidebar and takes one up", async () => {
+    chatTurns = [[{ say: "**Hello** with `code`." }]];
+    await open();
+    await page.keyboard.type("First question");
+    await page.keyboard.press("Enter");
+    await page.getByText("code", { exact: true }).waitFor();
+    expect(await page.getByRole("heading", { level: 1 }).textContent()).toBe("First question");
+    // The reply's Markdown, shown as such.
+    expect(await page.locator(".message.assistant strong").textContent()).toBe("Hello");
+    const sidebar = page.getByRole("navigation", { name: "Sidebar" });
+    await sidebar.getByRole("button", { name: "New conversation" }).click();
+    await page.getByText("Write what you want done in project.").waitFor();
+    const listed = page.getByRole("list", { name: "Conversations in project" });
+    await listed.getByRole("button", { name: "First question" }).click();
+    await page.getByRole("log").getByText("First question").waitFor();
+    expect(await page.getByRole("heading", { level: 1 }).textContent()).toBe("First question");
+    expect(
+      await listed.getByRole("button", { name: "First question" }).getAttribute("aria-current"),
+    ).toBe("page");
+    // Searched by its title.
+    await sidebar.getByRole("button", { name: "Search" }).click();
+    await page.getByRole("searchbox", { name: "Search conversations" }).fill("nothing like it");
+    await listed.getByText("Nothing matches.").waitFor();
+  });
+
+  it("shows the environment, the context and the project's changes; folds a turn's actions", async () => {
+    writeFileSync(join(repo, "README.md"), "# Shop!\n");
+    writeFileSync(join(repo, "new.txt"), "n\n");
+    chatTurns = [
+      [
+        { call: "read_file", input: { path: "README.md" } },
+        { call: "list_files", input: {} },
+        { say: "Read." },
+      ],
+    ];
+    await open();
+    const panel = page.getByRole("complementary", { name: "Environment" });
+    await panel.getByText("main", { exact: true }).waitFor();
+    await expect.poll(() => panel.locator(".changes summary").textContent()).toBe(" 2 files +1 −1");
+    await panel.locator(".changes summary").click();
+    await panel.getByText("new.txt").waitFor();
+    await page.keyboard.press("Tab");
+    await page.getByRole("textbox", { name: "Message" }).fill("Look");
+    await page.keyboard.press("Enter");
+    await page.getByText("Read.").waitFor();
+    await page.getByText("Ran 2 actions").waitFor();
+    // The fake model says no context size: the panel says the turn, and that.
+    await panel.getByText("1 turn · the provider did not say how full the context is.").waitFor();
+    await page.getByRole("button", { name: "Hide the side panel" }).click();
+    expect(await page.getByRole("complementary", { name: "Environment" }).count()).toBe(0);
   });
 
   /** The state of a task in the run shown, as its badge says. */
@@ -513,7 +568,10 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
 
   it("shows the palace: a room, what is known there, the health, and a memory with its history", async () => {
     await open();
-    await page.getByRole("button", { name: "Memory" }).click();
+    await page
+      .getByRole("navigation", { name: "Sidebar" })
+      .getByRole("button", { name: "Memory" })
+      .click();
     await page.getByRole("button", { name: /General/ }).click();
     await page.getByRole("heading", { name: "Room: General" }).waitFor();
     expect(await page.locator(".reflection p").first().textContent()).toBe(

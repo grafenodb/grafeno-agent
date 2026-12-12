@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { describeCall, type AgentSession } from "../app/session.js";
 import { isPermissionMode } from "../agent/permissions.js";
@@ -210,6 +211,10 @@ export class WebApi {
     const session = await this.#chat();
     return ok({
       project: session.memory.project.name,
+      path: session.memory.project.path,
+      branch: session.memory.project.path
+        ? (await git(session.memory.project.path, ["branch", "--show-current"])) || null
+        : null,
       provider: { id: session.provider.id, name: session.provider.name },
       model: session.model,
       effort: session.effort ?? null,
@@ -559,6 +564,27 @@ export class WebApi {
       case "model":
         if (!reading && !b) return this.#model(body);
         break;
+      case "models":
+        if (reading && !b) {
+          const session = await this.#chat();
+          const models = await session.provider.models().catch(() => []);
+          return ok({
+            models: models.map((m) => ({
+              id: m.id,
+              name: m.name,
+              ...(m.hint === undefined ? {} : { hint: m.hint }),
+            })),
+            efforts: session.provider.efforts(session.model),
+          });
+        }
+        break;
+      case "changes":
+        // What the work changed in the project, as git sees it: it only reads.
+        if (reading && !b) {
+          const path = (await this.#chat()).memory.project.path;
+          return ok(path ? await changes(path) : { files: [], added: 0, removed: 0 });
+        }
+        break;
       case "permissions":
         if (!reading && !b) {
           const session = await this.#chat();
@@ -768,4 +794,52 @@ export function runSettings(value: unknown): WebRunSettings | string {
     out.leader = v.leader;
   }
   return out;
+}
+
+/** Runs a reading git command in the project; empty when git is not there or refuses. */
+function git(cwd: string, args: readonly string[]): Promise<string> {
+  return new Promise((done) => {
+    execFile("git", args, { cwd, timeout: 10_000, windowsHide: true }, (error, stdout) => {
+      done(error ? "" : stdout.trim());
+    });
+  });
+}
+
+export interface WebChanges {
+  readonly files: readonly {
+    readonly path: string;
+    readonly added: number;
+    readonly removed: number;
+    readonly status: "modified" | "new";
+  }[];
+  readonly added: number;
+  readonly removed: number;
+}
+
+/** The working tree's changes against HEAD, and the files git does not track yet. */
+async function changes(cwd: string): Promise<WebChanges> {
+  const [numstat, untracked] = await Promise.all([
+    git(cwd, ["diff", "--numstat", "HEAD"]),
+    git(cwd, ["ls-files", "--others", "--exclude-standard"]),
+  ]);
+  const files: WebChanges["files"][number][] = [];
+  for (const line of numstat.split("\n")) {
+    const [added, removed, ...path] = line.split("\t");
+    if (!added || path.length === 0) continue;
+    // A binary file says "-": counted as no lines.
+    files.push({
+      path: path.join("\t"),
+      added: Number(added) || 0,
+      removed: Number(removed) || 0,
+      status: "modified",
+    });
+  }
+  for (const path of untracked.split("\n")) {
+    if (path) files.push({ path, added: 0, removed: 0, status: "new" });
+  }
+  return {
+    files: files.slice(0, 500),
+    added: files.reduce((n, f) => n + f.added, 0),
+    removed: files.reduce((n, f) => n + f.removed, 0),
+  };
 }
