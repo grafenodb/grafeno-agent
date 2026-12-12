@@ -62,7 +62,18 @@ async function handle(msg) {
       return;
     case "session/prompt": {
       const sessionId = msg.params.sessionId;
-      const text = msg.params.prompt.map((b) => b.text ?? "").join("");
+      const sent = msg.params.prompt.map((b) => b.text ?? "").join("");
+      // The client's instructions come first, in a block of their own: the message follows.
+      const parts = /^<instructions>\n([\s\S]*?)\n<\/instructions>\n\n([\s\S]*)$/.exec(sent);
+      const text = parts ? parts[2] : sent;
+      if (text === "instructions") {
+        update(msg.params.sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: parts ? parts[1] : "(none)" },
+        });
+        send({ id: msg.id, result: { stopReason: "end_turn" } });
+        return;
+      }
       if (text === "wait") {
         // A long turn, until the client cancels it.
         await new Promise((resolve) => {

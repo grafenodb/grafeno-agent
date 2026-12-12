@@ -1258,6 +1258,23 @@ resume <id>`. Pause and cancel work only inside the process that runs
     completing; a whole run in `extended` that fails, replans by itself,
     keeps the completed task and completes; and `controlled` asking, with
     a no meaning nothing changes. Full CI: 455, and all evaluations pass.
+  - **A person decides what waits (added 2026-12-12).** A task held in
+    review (the leader's audit or a reviewer after its rounds, a merge
+    conflict, an action the policy left to a person) left its run waiting
+    with no way on. `grafeno-agent decide <run>` lists what waits and why;
+    `decide <run> <task>` takes `--approve`, `--retry` or `--fail`, with an
+    optional `--note`. `Orchestrator.decide` does the work:
+    - approve merges the task's branch into the integration branch as its
+      last attempt left it, through `TaskPipeline.approve` (the same
+      recorded merge effect as the pipeline's). It is refused when the
+      checks did not pass on the task's last attempt, and on a conflict
+      (the task stays in review);
+    - retry moves it to ready, with the note and what held it as the
+      reason the next attempt is given;
+    - fail moves it to failed, for `replan`.
+      Each records a `decided` event. Nothing runs: `resume` goes on, and a
+      process running the run must be paused first. Tests: 5 in
+      `test/orchestrator/review.test.ts`, its guards mutation-checked.
 - **D4, background runs and the supervisor (done, 2026-11-15):**
   - **The store is the way between processes.** A `supervisors` table holds,
     for each run:

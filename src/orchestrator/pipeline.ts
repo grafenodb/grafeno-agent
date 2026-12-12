@@ -2,7 +2,7 @@ import { Workspace } from "../tools/workspace.js";
 import type { AttemptContext, AttemptOutcome, TaskRunner } from "./scheduler.js";
 import type { OperationalStore, TaskRecord } from "./store.js";
 import type { Policy, Question } from "./policy.js";
-import type { WorktreeManager } from "./worktrees.js";
+import type { Integration, WorktreeManager } from "./worktrees.js";
 import { reviewFeedback, type ReviewVerdict } from "./review.js";
 import {
   checkDoubt,
@@ -336,6 +336,41 @@ export class TaskPipeline implements TaskRunner {
         await this.options.onMerged?.(runId, task.id).catch(() => undefined);
         return outcome;
     }
+  }
+
+  /**
+   * A person approves a task left in review: its work is merged into the
+   * integration branch as its last attempt left it, as an effect recorded
+   * before it runs, like the pipeline's own merge. A conflict merges nothing.
+   */
+  async approve(runId: string, taskId: string): Promise<Integration> {
+    if (!(await this.isolated())) {
+      return { status: "nothing", reason: "the project has no worktrees: nothing to merge" };
+    }
+    const { store } = this.options;
+    const worktrees = this.#worktrees();
+    const base = await this.base(runId);
+    const key = `merge:${runId}:${taskId}`;
+    const begun = store.beginEffect(key, runId, "merge", {
+      branch: worktrees.branchFor(runId, taskId),
+    });
+    if (begun === "done") return { status: "nothing", reason: "it was already merged" };
+    const integration = await worktrees.integrate(runId, taskId, base, "person");
+    if (integration.status === "conflict") {
+      store.event(runId, "conflict", { files: integration.files }, taskId);
+      return integration;
+    }
+    store.finishEffect(key);
+    if (integration.status === "merged") {
+      store.event(
+        runId,
+        "merged",
+        { commit: integration.commit, files: integration.files, by: "person" },
+        taskId,
+      );
+      await this.options.onMerged?.(runId, taskId).catch(() => undefined);
+    }
+    return integration;
   }
 
   /** Removes what is safe to remove once the run is over; says what was kept, and why. */

@@ -543,3 +543,25 @@ and the reports say so. Written down as partial:
 - estimated time is shown but does not choose;
 - risk is handled as caution, not as a score;
 - security review is part of "review".
+
+## Phase E — the web interface (browser and desktop)
+
+Asked by the user on 2026-12-12; the design and the stages are in
+[`docs/web.md`](docs/web.md). **E1 done** (2026-12-12); E2–E7 to build.
+
+`grafeno-agent web` serves an interface on `127.0.0.1` that runs in the
+browser and installs as a desktop app (a PWA). It works with the agents'
+programs and subscriptions on the user's own computer, as the command
+line does, which stays. No new executable is shipped, so Windows Smart
+App Control has nothing to block; nothing listens beyond the computer,
+so no one else uses the user's plans.
+
+| Stage | What                                         |
+| ----- | -------------------------------------------- |
+| E1    | The local server: listen, pair, check (done) |
+| E2    | The API over the services                    |
+| E3    | The interface: conversation and approvals    |
+| E4    | The interface: runs, providers, memory       |
+| E5    | Desktop: the PWA                             |
+| E6    | Together with the command line               |
+| E7    | Install and documentation                    |

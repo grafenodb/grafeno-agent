@@ -66,6 +66,17 @@ export const ACP_CLI_SPECS: readonly AcpCliSpec[] = [
     plan: "Your Kimi Code membership",
   },
   {
+    // xAI's own CLI. `grok agent stdio` is its ACP server; it signs in with
+    // the token its own login cached (~/.grok/auth.json), never read here.
+    id: "grok",
+    name: "Grok Build",
+    command: "grok",
+    acpArgs: ["agent", "stdio"],
+    install: "install Grok Build, xAI's grok CLI",
+    signIn: "Run `grok` in a terminal and sign in with your Grok account.",
+    plan: "Your Grok plan",
+  },
+  {
     id: "mistral-vibe",
     name: "Mistral Vibe",
     command: "vibe-acp",

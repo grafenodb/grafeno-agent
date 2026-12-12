@@ -22,6 +22,33 @@ import type {
 /** The agent's MCP server, as the CLI sees it in its session. */
 export const ACP_SERVER = "grafeno";
 
+/**
+ * What a CLI over ACP is told before the agent's own instructions: it works
+ * only through the agent's tools. Found by the first real run with Grok
+ * Build: told nothing, it answered "done" without calling the agent's
+ * write_file, as Codex had done in phase B (codex.ts, toolsPreface). ACP
+ * has no channel for a system prompt, so the instructions travel with the
+ * first message, and this reminder with every message.
+ */
+export function acpPreface(tools: readonly string[]): string {
+  return tools.length > 0
+    ? `How you work here: the folder you start in is not the project, and your own tools (shell, file reading and editing, patches) are refused. Everything you do in the project goes through the tools of the MCP server named "${ACP_SERVER}": ${tools.join(", ")}. To read, list, search, write or edit files, or to run commands, call those tools; paths are relative to the project. Do not say a task is done before those tools did it.`
+    : "You have no tools in this conversation: answer in words.";
+}
+
+/** The message a CLI over ACP is sent: the instructions first in a conversation, and the reminder every time. */
+export function acpMessage(
+  message: string,
+  tools: readonly string[],
+  system: string,
+  first: boolean,
+): string {
+  const preface = acpPreface(tools);
+  return first && system.trim() !== ""
+    ? `<instructions>\n${preface}\n\n${system}\n</instructions>\n\n${message}`
+    : `<instructions>\n${preface}\n</instructions>\n\n${message}`;
+}
+
 /** How to start a CLI's ACP server: its program, arguments and the sign-in variables it may keep. */
 export interface AcpLaunch {
   readonly command: string;
@@ -223,6 +250,9 @@ class AcpConversation implements Conversation {
     }
   }
 
+  /** Whether the agent's instructions were sent in this conversation (with its first message). */
+  #instructed = false;
+
   send(message: string, options: SendOptions = {}): AsyncIterable<ModelEvent> {
     const session = this.#session;
     if (!session) throw new ModelError("lost", "The conversation is not started");
@@ -242,7 +272,15 @@ class AcpConversation implements Conversation {
       turn.channel.fail(abortReason(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    void this.#run(turn, session, message).then(
+    // The agent's instructions reach the CLI with the first message, the reminder with each.
+    const sent = acpMessage(
+      message,
+      this.conversation.tools.tools.map((t) => t.name),
+      this.conversation.system,
+      !this.#instructed,
+    );
+    this.#instructed = true;
+    void this.#run(turn, session, sent).then(
       () => {
         turn.channel.end();
       },

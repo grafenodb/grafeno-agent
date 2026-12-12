@@ -233,6 +233,9 @@ export const PROVIDER_PROFILES: Readonly<Record<string, ProviderProfile>> = {
     docs: "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-acp",
     note: "Runs your own `kimi` program as an ACP server (kimi acp), signed in with /login.",
   }),
+  grok: cli("grok", "xai", "xAI (Grok)", {
+    note: "Runs your own Grok Build program as an ACP server (grok agent stdio), signed in with your Grok account (its cached sign-in).",
+  }),
   "mistral-vibe": cli("mistral-vibe", "mistral", "Mistral AI", {
     docs: "https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides",
     note: "Runs your own Mistral Vibe as an ACP server (vibe-acp), signed in with your Mistral account or key.",

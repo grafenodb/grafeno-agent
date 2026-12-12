@@ -56,6 +56,21 @@ describe("a CLI over ACP", { timeout: 60_000 }, () => {
     await conversation.close();
   });
 
+  it("sends the agent's instructions with the first message, and the tools reminder with each", async () => {
+    // Told nothing, a real CLI (Grok Build) answered "done" without calling the agent's tools.
+    const conversation = await model().open({ system: "Be a careful worker.", tools: host() });
+    const first = (await collectTurn(conversation.send("instructions"))).result.text;
+    expect(first).toContain('the tools of the MCP server named "grafeno": echo');
+    expect(first).toContain(
+      "your own tools (shell, file reading and editing, patches) are refused",
+    );
+    expect(first).toContain("Be a careful worker.");
+    const second = (await collectTurn(conversation.send("instructions"))).result.text;
+    expect(second).toContain('named "grafeno": echo');
+    expect(second).not.toContain("Be a careful worker.");
+    await conversation.close();
+  });
+
   it("runs the CLI in a private folder, with the agent's MCP server and none of its keys", async () => {
     const before = {
       key: process.env.GRAFENO_AGENT_KEY,

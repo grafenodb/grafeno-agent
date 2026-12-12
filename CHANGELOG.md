@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **`grafeno-agent decide`: a person decides what a run left in review.**
+  Before, a task held by the leader's audit (or a reviewer) after its
+  rounds left the run waiting with no way on: `resume` did not move it and
+  `replan` takes only failed tasks. `decide <run>` lists what waits and
+  why; `decide <run> <task> --approve` merges its work as its last attempt
+  left it (only when its checks passed, never over a conflict),
+  `--retry --note "…"` sends it back with the note for the worker, and
+  `--fail` lets a replan take it. Each decision is recorded; then `resume`
+  goes on. Found by a long real run with Codex and Grok.
+- **`grafeno-agent web`, the first stage of the web interface** (phase E1,
+  see `docs/web.md`): a server on `127.0.0.1` only (port 7820, or
+  `AGENT_WEB_PORT`, or `--port`), which pairs a browser once through a
+  one-time link and then knows it by an HttpOnly, SameSite=Strict cookie.
+  It refuses requests that name another host, changes that come from
+  another origin, and sends no CORS headers. `web devices` lists the
+  paired browsers and `--forget` unpairs one. Only hashes are kept. The
+  interface itself comes in the next stages.
+- **Grok Build as a provider**: xAI's own `grok` program, over ACP
+  (`grok agent stdio`), signed in with its own login. CLIs driven over ACP
+  are now told, with each message, to work only through the agent's
+  tools, and get the agent's instructions with the first one; without
+  this, Grok answered without calling them.
 - **Grafeno 0.10.1**: the included Grafeno is now 0.10.1 (it was 0.3.0),
   each build checked against the SHA-256 published with the release, and
   the client is `@grafenodb/client` 0.7.0 (it was 0.2.2). Both are

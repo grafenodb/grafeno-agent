@@ -81,6 +81,23 @@ function folderOf(name: string): string {
   return name.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 60) || "_";
 }
 
+/** What a person decides about a task in review. */
+export interface PersonDecision {
+  readonly verdict: "approve" | "retry" | "fail";
+  /** For the next attempt (retry), or the record (approve, fail). */
+  readonly note?: string;
+}
+
+/** What came of a person's decision: the task's new state, or why nothing changed. */
+export type Decided =
+  | {
+      readonly ok: true;
+      readonly state: "completed" | "ready" | "failed";
+      /** The files merged, when approving merged any. */
+      readonly merged?: readonly string[];
+    }
+  | { readonly ok: false; readonly reason: string };
+
 export interface OrchestratorOptions {
   readonly provider: Provider;
   readonly project: Project;
@@ -683,6 +700,73 @@ export class Orchestrator {
 
   applyReplan(proposal: ReplanProposal): void {
     applyReplan(this.store, proposal);
+  }
+
+  /**
+   * A person decides a task left in review: approves it (its work is merged
+   * as its last attempt left it), sends it back with a note for the next
+   * attempt, or fails it (a replan may then take it). Nothing runs here:
+   * the run goes on when it is resumed.
+   */
+  async decide(runId: string, taskId: string, decision: PersonDecision): Promise<Decided> {
+    const task = this.store.task(runId, taskId);
+    if (!this.store.run(runId)) return { ok: false, reason: `There is no run ${runId}.` };
+    if (!task) return { ok: false, reason: `Run ${runId} has no task "${taskId}".` };
+    if (task.state !== "review") {
+      return { ok: false, reason: `"${taskId}" is ${task.state}: it does not wait for a person.` };
+    }
+    const note = decision.note?.trim() ?? "";
+    const held = task.reason ?? "";
+    const record = () => {
+      this.store.event(
+        runId,
+        "decided",
+        { verdict: decision.verdict, by: "person", ...(note ? { note } : {}) },
+        taskId,
+      );
+    };
+    if (decision.verdict === "approve") {
+      // Only work whose checks passed: a person approves what a review held, not unchecked work.
+      const mine = this.store.events(runId).filter((e) => e.taskId === taskId);
+      const started = mine.findLastIndex((e) => e.kind === "attempt_started");
+      const checked = mine
+        .slice(started + 1)
+        .some((e) => e.kind === "verified" && e.data.ok === true);
+      if (!checked) {
+        return {
+          ok: false,
+          reason: `The checks of "${taskId}" did not pass on its last attempt: send it back (--retry) or fail it (--fail).`,
+        };
+      }
+      const merged = await this.pipeline.approve(runId, taskId);
+      if (merged.status === "conflict") {
+        return {
+          ok: false,
+          reason: `Its work conflicts with what was merged before it, in ${merged.files.join(", ")}: send it back (--retry) to redo it on top.`,
+        };
+      }
+      record();
+      this.store.transition(runId, taskId, "completed", {
+        reason: `approved by a person${note ? `: ${note}` : ""}`,
+      });
+      return {
+        ok: true,
+        state: "completed",
+        ...(merged.status === "merged" ? { merged: merged.files } : {}),
+      };
+    }
+    record();
+    if (decision.verdict === "retry") {
+      const why = note ? `A person sent it back: ${note}` : "A person sent it back.";
+      this.store.transition(runId, taskId, "ready", {
+        reason: held ? `${why}\n\nWhat held it before: ${held}` : why,
+      });
+      return { ok: true, state: "ready" };
+    }
+    this.store.transition(runId, taskId, "failed", {
+      reason: `failed by a person${note ? `: ${note}` : held ? `; what held it: ${held}` : ""}`,
+    });
+    return { ok: true, state: "failed" };
   }
 
   pause(): void {

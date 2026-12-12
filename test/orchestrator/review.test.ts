@@ -198,6 +198,112 @@ describe("cross review in a run", { timeout: 60_000 }, () => {
     orchestrator.close();
   });
 
+  describe("a person decides what waits", () => {
+    const stuck = () =>
+      runOne(spec("api"), [json({ verdict: "changes", issues: [{ issue: "Still wrong" }] })], {
+        rounds: 1,
+      });
+
+    it("approves: the work is merged as it is, and the run goes on to complete", async () => {
+      const { orchestrator, run } = await stuck();
+      const decided = await orchestrator.decide(run.id, "api", {
+        verdict: "approve",
+        note: "Good enough for CSV rows",
+      });
+      expect(decided).toEqual({ ok: true, state: "completed", merged: ["api.txt"] });
+      const task = orchestrator.store.task(run.id, "api");
+      expect(task?.state).toBe("completed");
+      expect(task?.reason).toBe("approved by a person: Good enough for CSV rows");
+      expect(git("show", `${orchestrator.integrationBranch(run.id)}:api.txt`)).toBe("validated");
+      const events = orchestrator.store.events(run.id);
+      expect(events.find((e) => e.kind === "merged")?.data.by).toBe("person");
+      expect(events.find((e) => e.kind === "decided")?.data).toEqual({
+        verdict: "approve",
+        by: "person",
+        note: "Good enough for CSV rows",
+      });
+      // Approved twice: nothing more is merged, it is no longer waiting.
+      expect(await orchestrator.decide(run.id, "api", { verdict: "approve" })).toMatchObject({
+        ok: false,
+      });
+      expect(await orchestrator.run(run.id)).toBe("completed");
+      orchestrator.close();
+    });
+
+    it("sends it back with the person's note for the worker, and a later approval completes it", async () => {
+      const { orchestrator, run } = await stuck();
+      const decided = await orchestrator.decide(run.id, "api", {
+        verdict: "retry",
+        note: "Ignore the symbols",
+      });
+      expect(decided).toEqual({ ok: true, state: "ready" });
+      const task = orchestrator.store.task(run.id, "api");
+      expect(task?.reason).toMatch(/^A person sent it back: Ignore the symbols\n\nWhat held it/);
+      // The reviewer still asks for changes: the task waits for the person again.
+      expect(await orchestrator.run(run.id)).toBe("waiting");
+      expect(orchestrator.store.task(run.id, "api")?.attempts).toBe(3);
+      orchestrator.close();
+    });
+
+    it("fails it: the run fails, for a replan to take it", async () => {
+      const { orchestrator, run } = await stuck();
+      expect(await orchestrator.decide(run.id, "api", { verdict: "fail" })).toEqual({
+        ok: true,
+        state: "failed",
+      });
+      expect(orchestrator.store.task(run.id, "api")?.reason).toMatch(
+        /^failed by a person; what held it: the reviewer/,
+      );
+      expect(await orchestrator.run(run.id)).toBe("failed");
+      expect(orchestrator.store.events(run.id).some((e) => e.kind === "merged")).toBe(false);
+      orchestrator.close();
+    });
+
+    it("refuses what does not wait, unknown tasks, and approving work whose checks did not pass", async () => {
+      const { orchestrator, run } = await stuck();
+      expect(await orchestrator.decide(run.id, "nope", { verdict: "approve" })).toEqual({
+        ok: false,
+        reason: `Run ${run.id} has no task "nope".`,
+      });
+      expect(await orchestrator.decide("run-none", "api", { verdict: "fail" })).toMatchObject({
+        ok: false,
+        reason: "There is no run run-none.",
+      });
+      // Held before its checks ran (a question, say): there is nothing checked to approve.
+      const other = orchestrator.store.createRun(
+        "two",
+        { goal: "g", risks: [], tasks: [spec("web")] },
+        ["web"],
+      );
+      for (const to of ["ready", "running", "review"] as const) {
+        orchestrator.store.transition(other.id, "web", to, { reason: "a question" });
+      }
+      orchestrator.store.event(other.id, "attempt_started", { attempt: 1 }, "web");
+      const refused = await orchestrator.decide(other.id, "web", { verdict: "approve" });
+      expect(refused).toMatchObject({ ok: false });
+      expect(refused.ok ? "" : refused.reason).toMatch(/did not pass on its last attempt/);
+      expect(orchestrator.store.task(other.id, "web")?.state).toBe("review");
+      expect(orchestrator.store.events(other.id).some((e) => e.kind === "decided")).toBe(false);
+      orchestrator.close();
+    });
+
+    it("refuses to approve work that conflicts with what was merged before it", async () => {
+      const { orchestrator, run } = await stuck();
+      // Someone else's work on the same file reached the integration branch meanwhile.
+      const tip = orchestrator.integrationBranch(run.id);
+      const other = join(dir, "other");
+      git("worktree", "add", "-q", "-B", tip, other, "main");
+      writeFileSync(join(other, "api.txt"), "theirs\n");
+      execFileSync("git", ["add", "api.txt"], { cwd: other, windowsHide: true });
+      execFileSync("git", ["commit", "-q", "-m", "theirs"], { cwd: other, windowsHide: true });
+      git("worktree", "remove", "--force", other);
+      const decided = await orchestrator.decide(run.id, "api", { verdict: "approve" });
+      expect(decided.ok ? "" : decided.reason).toMatch(/conflicts .* in api\.txt/);
+      expect(orchestrator.store.task(run.id, "api")?.state).toBe("review");
+      orchestrator.close();
+    });
+  });
+
   it("reviews nothing without --review, and no docs by default", async () => {
     const off = await runOne(spec("api"), [], undefined);
     expect(off.seen).toEqual([]);

@@ -95,6 +95,11 @@ Commands:
                  Grafeno). Gemini: its tier (free or paid). OpenRouter: free models only
                  (the default) or paid ones. Either may join Auto only if you say so.
                  logout <provider> removes it. Claude and Codex sign in with their own programs.
+  web [--port N] [--no-open]
+                 The web interface's server, on this computer only (127.0.0.1, port 7820
+                 or AGENT_WEB_PORT). It opens a link that pairs the browser once; a paired
+                 browser keeps working. web devices lists the paired browsers;
+                 web devices --forget <id> unpairs one. (Phase E1: pairing only.)
   version  Show the version.
   upkeep  Look after the project's memory: duplicates, contradictions, the palace's
           arrangement. Add --apply to carry out the safe fixes.
@@ -130,6 +135,9 @@ Commands:
           from the planner, checked by code; completed work is kept. Shown first;
           then the run goes on. In --mode extended a run replans on its own (at most
           twice).
+  decide <id> [<task> --approve | --retry | --fail] [--note "…"]  What waits for a person in
+          a run, or decide one task: approve merges its work as it is (its checks passed),
+          retry sends it back with the note, fail lets replan take it. Then resume.
   resume --compact  Print where the project's work stands, compact, for a new session:
           the latest checkpoint and a few related memories, within budgets. Only reads
           memory, calls no model. --task <name> (a task's checkpoints instead of the
@@ -845,6 +853,83 @@ async function resumeInterrupted(): Promise<void> {
   }
 }
 
+/**
+ * A person decides a task a run left in review: approve (its work is merged
+ * as it is), retry (sent back, with a note for the worker) or fail it.
+ * Without a decision, it lists what waits. The run goes on with `resume`.
+ */
+async function decideCommand(argv: readonly string[]): Promise<number> {
+  const [id, taskId] = positionals(argv, ["--note"]);
+  if (!id) {
+    console.error("Which run? grafeno-agent runs lists them.");
+    return 2;
+  }
+  const verdicts = (["approve", "retry", "fail"] as const).filter((v) => argv.includes(`--${v}`));
+  if (verdicts.length > 1) {
+    console.error("One decision at a time: --approve, --retry or --fail.");
+    return 2;
+  }
+  const { liveness } = await import("./orchestrator/supervisor.js");
+  const orchestrator = await createOrchestrator({});
+  try {
+    const run = orchestrator.store.run(id);
+    if (!run) {
+      console.error(`No run ${id} here. grafeno-agent runs lists them.`);
+      return 1;
+    }
+    const waiting = orchestrator.store.tasks(id).filter((t) => t.state === "review");
+    const verdict = verdicts[0];
+    if (!taskId || !verdict) {
+      if (waiting.length === 0) {
+        console.log(`No task of ${id} waits for a person.`);
+        return taskId || verdict ? 1 : 0;
+      }
+      console.log(`Waiting for a person in ${id}:`);
+      for (const task of waiting) {
+        console.log(`\n  ${task.id}  ${task.spec.title}\n    ${task.reason ?? ""}`);
+      }
+      console.log(
+        `\n  grafeno-agent decide ${id} <task> --approve | --retry [--note "…"] | --fail [--note "…"]`,
+      );
+      return taskId || verdict ? 2 : 0;
+    }
+    if (liveness(orchestrator.store, id).liveness === "running") {
+      console.error(`A process runs ${id} now: pause it first (grafeno-agent pause ${id}).`);
+      return 1;
+    }
+    const note = flag(argv, "--note");
+    const decided = await orchestrator.decide(id, taskId, {
+      verdict,
+      ...(note === undefined ? {} : { note }),
+    });
+    if (!decided.ok) {
+      console.error(decided.reason);
+      return 1;
+    }
+    const what =
+      decided.state === "completed"
+        ? `approved${decided.merged ? `; merged ${decided.merged.join(", ")}` : ""}`
+        : decided.state === "ready"
+          ? "sent back: it runs again when the run goes on"
+          : "failed: grafeno-agent replan can take it";
+    console.log(`${taskId}: ${what}.`);
+    const left = waiting.length - 1;
+    console.log(
+      left > 0
+        ? `${String(left)} more task${left === 1 ? "" : "s"} wait for a person: grafeno-agent decide ${id}`
+        : `Go on with the run: grafeno-agent resume ${id}`,
+    );
+    return 0;
+  } finally {
+    orchestrator.close();
+  }
+}
+
+/** Arguments that are not flags, nor the values of `valued` flags. */
+function positionals(argv: readonly string[], valued: readonly string[]): string[] {
+  return argv.filter((arg, i) => !arg.startsWith("--") && !valued.includes(argv[i - 1] ?? ""));
+}
+
 /** Replans what failed in a run (phase D3), after showing it, then goes on with the run. */
 async function replanCommand(argv: readonly string[]): Promise<number> {
   const id = argv.find((arg) => !arg.startsWith("--"));
@@ -1010,6 +1095,8 @@ async function main(argv: readonly string[]): Promise<number> {
       return routerCommand(argv.slice(1));
     case "replan":
       return replanCommand(argv.slice(1));
+    case "decide":
+      return decideCommand(argv.slice(1));
     case "pause":
       return controlCommand("pause", argv.slice(1));
     case "cancel":
@@ -1154,6 +1241,15 @@ async function main(argv: readonly string[]): Promise<number> {
           updateSettings(values);
           for (const [name, value] of Object.entries(values)) process.env[name] = value;
         },
+      });
+    }
+    case "web": {
+      const { webCommand } = await import("./app/web-command.js");
+      return webCommand(argv.slice(1), {
+        say: (line) => {
+          console.log(line);
+        },
+        version: version(),
       });
     }
     case "login":
