@@ -284,16 +284,23 @@ describe("the web API", { timeout: 60_000 }, () => {
 
   it("streams a chat turn's text and tool calls, and keeps the conversation for a reload", async () => {
     writeFileSync(join(repo, "notes.txt"), "remember the milk\n");
-    chatTurns = [[{ call: "read_file", input: { path: "notes.txt" } }, { say: "It says milk." }]];
+    chatTurns = [
+      [
+        { say: "Let me read them." },
+        { call: "read_file", input: { path: "notes.txt" } },
+        { say: "It says milk." },
+      ],
+    ];
     const sent = await call("/api/chat", { body: { text: "What do the notes say?" } });
     expect(sent.status).toBe(202);
     const turn = sent.body.turn;
     const ended = await event("turn_ended", (d) => d.turn === turn);
-    expect(ended.data.text).toBe("It says milk.");
+    expect(ended.data.text).toBe("Let me read them.It says milk.");
     const types = events.filter((e) => e.data.turn === turn).map((e) => e.type);
     expect(types).toEqual([
       "turn_started",
       "memory",
+      "text",
       "tool_call",
       "tool_result",
       "text",
@@ -306,7 +313,13 @@ describe("the web API", { timeout: 60_000 }, () => {
     const state = await call("/api/state");
     const entries = (state.body.conversation as { entries: { kind: string; text: string }[] })
       .entries;
-    expect(entries.map((e) => e.kind)).toEqual(["user", "tool", "assistant"]);
+    // Saved in the order it was shown: the text before the call, the call, the rest.
+    expect(entries.map((e) => [e.kind, e.text.split("\n")[0]])).toEqual([
+      ["user", "What do the notes say?"],
+      ["assistant", "Let me read them."],
+      ["tool", "read_file notes.txt"],
+      ["assistant", "It says milk."],
+    ]);
     expect(state.body.busy).toBe(false);
     const again = listen(0);
     await until(() => (again.events.length >= events.length ? true : undefined), "the replay");

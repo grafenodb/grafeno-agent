@@ -4,7 +4,10 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { extname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { WebApi } from "./api.js";
 import type { Device, DeviceStore } from "./devices.js";
 import { PAGE_CSS, PAGE_HTML, PAGE_SCRIPT } from "./page.js";
@@ -30,6 +33,12 @@ export interface WebServerOptions {
   readonly version: string;
   /** The API over the agent's services (phase E2); without it, only pairing. */
   readonly api?: WebApi;
+  /**
+   * The built interface (phase E3): a folder with index.html and assets/.
+   * Default: dist/ui beside the agent's code, when it is there; without it,
+   * the pairing page of E1.
+   */
+  readonly ui?: string;
   /** How often an event stream says it is alive. Default: 25 s. */
   readonly keepAliveMs?: number;
 }
@@ -117,7 +126,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 function send(
   res: ServerResponse,
   status: number,
-  body: string,
+  body: string | Buffer,
   type: string,
   extra: Record<string, string | string[]> = {},
 ): void {
@@ -180,6 +189,44 @@ function stream(req: IncomingMessage, res: ServerResponse, api: WebApi, keepAliv
   });
 }
 
+const UI_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".webmanifest": "application/manifest+json",
+  ".json": "application/json; charset=utf-8",
+  ".woff2": "font/woff2",
+};
+
+/** The built interface next to the agent's code (dist/ui), when it was built. */
+export function defaultUi(): string | undefined {
+  const folder = fileURLToPath(new URL("../ui/", import.meta.url));
+  return existsSync(join(folder, "index.html")) ? folder : undefined;
+}
+
+/**
+ * A file of the built interface for a path: only inside its folder, only
+ * the kinds it is made of; nothing else is served from the disk.
+ */
+function uiFile(root: string, path: string): { body: Buffer; type: string } | undefined {
+  const relative = path === "/" || path === "/index.html" ? "index.html" : path.slice(1);
+  if (relative.includes("\\") || relative.includes("\0")) return undefined;
+  const type = UI_TYPES[extname(relative).toLowerCase()];
+  if (!type) return undefined;
+  const base = resolve(root);
+  const file = resolve(base, relative);
+  if (!file.startsWith(base + sep)) return undefined;
+  try {
+    if (!statSync(file).isFile()) return undefined;
+    return { body: readFileSync(file), type };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Asks whatever answers on the port whether it is this agent's web server. */
 async function isOurs(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -224,6 +271,7 @@ async function isOurs(port: number): Promise<boolean> {
  */
 export async function startWebServer(options: WebServerOptions): Promise<WebServer> {
   const { devices } = options;
+  const ui = options.ui ?? defaultUi();
   // The port actually bound (the one asked for, or the system's choice for 0).
   let port = options.port;
   let cookie = cookieName(port);
@@ -239,6 +287,17 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
     if (!reading && !sameOrigin(req, port)) {
       json(res, 403, { error: "Changes are taken only from this server's own pages." });
       return;
+    }
+    if (reading && ui && !path.startsWith("/api/")) {
+      const file = uiFile(ui, path);
+      if (file) {
+        // Hashed names never change: the browser may keep them; the page itself, never.
+        const keep = path.startsWith("/assets/")
+          ? { "Cache-Control": "public, max-age=31536000, immutable" }
+          : {};
+        send(res, 200, file.body, file.type, keep);
+        return;
+      }
     }
     if (reading && (path === "/" || path === "/index.html")) {
       send(res, 200, PAGE_HTML, "text/html; charset=utf-8");

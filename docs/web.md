@@ -5,7 +5,7 @@ interface in the browser that can also be installed as a desktop app,
 like n8n: install the package with npm, open it in a browser, and work
 with the subscriptions of the agents on the user's own computer.
 
-Status: **E1 and E2 done** (2026-12-12); E3–E7 to build.
+Status: **E1, E2 and E3 done** (2026-12-12); E4–E7 to build.
 
 ## What it is
 
@@ -87,8 +87,8 @@ line:
 
 ### The interface
 
-- React with Vite, in `web/`, built into `dist/web` and served by the
-  same server.
+- React with Vite, in `ui/`, built into `dist/ui` and served by the
+  same server (`dist/web` is the server's own compiled code).
 - **Views:** the conversation; runs (plan, tasks, attempts, review,
   pause, resume, cancel); approvals; providers and plan usage; memory and
   the palace.
@@ -122,7 +122,7 @@ starts only when the user says so.
 | ----- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | E1    | The local server: listen, pair, check     | Tests show it listens on 127.0.0.1 only; refuses a request without the cookie, with a foreign `Host` or `Origin`, or with a used or wrong pairing code; keeps only hashes; a revoked device is refused; a taken port is reported, not replaced   |
 | E2    | The API over the services (done)          | Every endpoint tested against the fake model and a real git repository: a chat turn streams text and tool calls; an approval waits and is answered; a run is started, paused, resumed and cancelled; the permission engine decides as in the CLI |
-| E3    | The interface: conversation and approvals | Browser tests (Playwright) with the fake model: a turn with a tool call and an approval, cancel, reload keeps the conversation; keyboard only works; no errors in the console                                                                    |
+| E3    | Interface: conversation, approvals (done) | Browser tests (Playwright) with the fake model: a turn with a tool call and an approval, cancel, reload keeps the conversation; keyboard only works; no errors in the console                                                                    |
 | E4    | The interface: runs, providers, memory    | Browser tests: a run's tasks change live; pause and cancel from the page; providers and usage shown as `/usage` shows them; the palace's rooms and a memory read                                                                                 |
 | E5    | Desktop: the PWA                          | The manifest is valid and the app installs in Edge; it opens in its own window, still paired; with the server down it says how to start it. Checked by hand on the user's PC with Smart App Control on: nothing is blocked                       |
 | E6    | Together with the command line            | A run started from the CLI in the background is followed and cancelled from the browser, and the other way round; the TUI and the browser at once on one project do not get in each other's way                                                  |
@@ -220,6 +220,46 @@ starts only when the user says so.
     session's mode set to ask, Codex's `write_file` waited as an approval,
     was refused from the API, and the file was not written. The user's
     agent-wide mode is `skip` (their setting), and the API showed it so.
+
+- **E3, the interface: conversation and approvals (done, 2026-12-12).**
+  `ui/` (React 19 and Vite 8, built by `npm run build` into `dist/ui`);
+  the server serves its files when they are there (only that folder,
+  only its kinds of file, hashed assets cached), else E1's pairing page.
+  No inline script or style: the same Content-Security-Policy holds.
+  - The page pairs from the link, then shows the conversation from
+    `/api/state` and follows `/api/events` from its last event. Text,
+    tool calls (opened for their result) and notices; a question as a card
+    with what the call does (a write's content), why it is asked, and Deny
+    and Allow; the session's permission mode; a new conversation.
+  - **Keyboard:** the message box has the focus; Enter sends, Shift+Enter
+    is a new line, Escape stops a turn. A question takes the focus on its
+    heading (a stray Enter does not answer it); Tab reaches Deny, then
+    Allow; answered, the focus goes back to the message box. Live regions
+    say what happens. Light and dark follow the system.
+  - The pure part (`ui/src/conversation.ts`: the view from the state and
+    the events) has its own tests, `test/web/conversation.test.ts` (5).
+  - Browser tests, `test/web/ui.test.ts` (6): `playwright-core` drives the
+    browser already installed (Edge, else Chrome, or
+    `AGENT_TEST_BROWSER`); none is downloaded, and without one they are
+    skipped. A turn with a tool call and an approval from the keyboard
+    alone; a denied call; Stop and Escape; a reload keeping the
+    conversation and a waiting question; the permission mode; an unpaired
+    browser and a used link. Each test fails on any console error.
+    Mutation-checked: the pairing race below, no focus on the question,
+    no Escape and no initial focus each fail a test; applying a replayed
+    event twice fails the unit tests.
+  - **Found by the tests:** React starts the page twice in development
+    mode, and the second start asked for the state before the first had
+    paired, so the page said "not paired" for a moment. The pairing is now
+    shared. The page had no icon either (a 404).
+  - **Found by the real check** (the built server, Codex, the browser
+    pane): the saved conversation put a tool call before the text written
+    before it, because the session kept a reply's text whole at the end of
+    the turn. It now keeps each part in order (`src/app/session.ts`), which
+    the terminal's resume gets too. A reply that starts with blank lines
+    no longer shows a gap.
+  - Not yet: Markdown in replies, the list of past conversations (the API
+    has it), and runs, providers and memory (E4).
 
 ## Not in this phase
 

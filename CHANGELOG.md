@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The web interface: conversation and approvals** (phase E3): `grafeno-agent
+web` now opens a page where you talk to the agent. Replies, tool calls and
+  their results arrive live; a call that needs your say waits as a card
+  with what it will do, and Deny and Allow; Stop or Escape ends a turn; the
+  permission mode can be changed for the session. It works from the
+  keyboard alone, follows the system's light or dark theme, and a reload
+  keeps the conversation and any question waiting.
+- A conversation is now saved in the order it was shown: the text written
+  before a tool call comes before it, also when the terminal resumes it.
 - **The web interface's API** (phase E2, see `docs/web.md`): `grafeno-agent
 web` now serves an API over the same services as the terminal, for a
   paired browser only. A chat message streams its text, tool calls and

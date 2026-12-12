@@ -379,11 +379,23 @@ export class AgentSession {
     const carried = this.#carry;
     this.#carry = undefined;
     const calls = new Map<string, ToolCall>();
+    // The reply's text is kept in order with the tool calls between its parts,
+    // as it was shown: what was written before a call is saved before it.
+    let unsaved = "";
+    let saved = "";
     try {
       const turn = await agent.turn(carried === undefined ? text : `${carried}\n\n${text}`, {
         ...(options.signal ? { signal: options.signal } : {}),
         onEvent: (event) => {
-          if (event.type === "tool_call") calls.set(event.call.id, event.call);
+          if (event.type === "text") unsaved += event.text;
+          if (event.type === "tool_call") {
+            calls.set(event.call.id, event.call);
+            if (unsaved.trim() !== "") {
+              this.store.add(this.#record, { kind: "assistant", text: unsaved.trim() });
+            }
+            saved += unsaved;
+            unsaved = "";
+          }
           if (event.type === "model_info") this.#modelId = event.model;
           if (event.type === "context") {
             this.#context = {
@@ -404,9 +416,14 @@ export class AgentSession {
           options.onEvent?.(event);
         },
       });
-      if (turn.result.text !== "") {
-        this.store.add(this.#record, { kind: "assistant", text: turn.result.text });
-      }
+      // Nothing saved yet: the whole reply, as before. Else what came after the last call.
+      const rest =
+        saved === ""
+          ? turn.result.text
+          : turn.result.text.startsWith(saved)
+            ? turn.result.text.slice(saved.length).trim()
+            : unsaved.trim();
+      if (rest !== "") this.store.add(this.#record, { kind: "assistant", text: rest });
       return turn;
     } catch (error) {
       if (error instanceof ModelError && ENDS_CONVERSATION.has(error.kind)) {
