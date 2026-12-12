@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError, get, pairFromAddress, post } from "./api.js";
+import { Memory } from "./Memory.js";
+import { Providers } from "./Providers.js";
+import { Runs } from "./Runs.js";
 import {
   apply,
   fromState,
@@ -23,6 +26,25 @@ const EVENTS = [
   "approval_answered",
 ] as const;
 
+/** What a run's view listens to: any of these, and it reads the run again. */
+const RUN_EVENTS = [
+  "run",
+  "task",
+  "run_started",
+  "run_ended",
+  "run_resumed",
+  "replanned",
+  "delivered",
+] as const;
+
+const SECTIONS = [
+  ["conversation", "Conversation"],
+  ["runs", "Runs"],
+  ["providers", "Providers"],
+  ["memory", "Memory"],
+] as const;
+type Section = (typeof SECTIONS)[number][0];
+
 type Phase =
   | { readonly kind: "loading" }
   | { readonly kind: "unpaired"; readonly refused: boolean }
@@ -44,6 +66,7 @@ export function App() {
   const [view, dispatch] = useReducer(reduce, EMPTY);
   const [connected, setConnected] = useState(true);
   const [problem, setProblem] = useState<string | undefined>();
+  const [runTick, setRunTick] = useState(0);
 
   const load = useCallback(async () => {
     const paired = await pairFromAddress();
@@ -89,6 +112,11 @@ export function App() {
             data: JSON.parse(event.data) as Record<string, unknown>,
           },
         });
+      });
+    }
+    for (const type of RUN_EVENTS) {
+      source.addEventListener(type, () => {
+        setRunTick((tick) => tick + 1);
       });
     }
     source.addEventListener("open", () => {
@@ -153,6 +181,7 @@ export function App() {
       problem={problem}
       act={act}
       reload={load}
+      runTick={runTick}
     />
   );
 }
@@ -164,8 +193,10 @@ function Conversation(props: {
   problem: string | undefined;
   act: (run: () => Promise<unknown>) => Promise<void>;
   reload: () => Promise<void>;
+  runTick: number;
 }) {
-  const { state, view, connected, problem, act, reload } = props;
+  const { state, view, connected, problem, act, reload, runTick } = props;
+  const [section, setSection] = useState<Section>("conversation");
   const [mode, setMode] = useState(
     state.permissions.scope === "agent" ? "" : state.permissions.mode,
   );
@@ -193,6 +224,21 @@ function Conversation(props: {
     <div className="app">
       <header className="bar">
         <h1>Grafeno Agent</h1>
+        <nav aria-label="Views" className="views">
+          {SECTIONS.map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-current={section === id ? "page" : undefined}
+              onClick={() => {
+                setSection(id);
+              }}
+            >
+              {label}
+              {id === "runs" && view.approvals.some((a) => a.kind === "run") ? " •" : ""}
+            </button>
+          ))}
+        </nav>
         <p className="where">
           <span title="Project">{state.project}</span>
           <span aria-hidden="true"> · </span>
@@ -201,47 +247,68 @@ function Conversation(props: {
             {state.effort ? ` (${state.effort})` : ""}
           </span>
         </p>
-        <label className="mode">
-          Permissions
-          <select
-            value={mode}
-            onChange={(e) => {
-              changeMode(e.target.value);
-            }}
-          >
-            <option value="">Agent default</option>
-            {Object.entries(PERMISSION_LABELS).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          type="button"
-          disabled={view.busy}
-          onClick={() => {
-            void act(async () => {
-              await post("/api/sessions/new");
-              await reload();
-            });
-          }}
-        >
-          New conversation
-        </button>
+        {section === "conversation" && (
+          <>
+            <label className="mode">
+              Permissions
+              <select
+                value={mode}
+                onChange={(e) => {
+                  changeMode(e.target.value);
+                }}
+              >
+                <option value="">Agent default</option>
+                {Object.entries(PERMISSION_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              disabled={view.busy}
+              onClick={() => {
+                void act(async () => {
+                  await post("/api/sessions/new");
+                  await reload();
+                });
+              }}
+            >
+              New conversation
+            </button>
+          </>
+        )}
       </header>
 
-      <main className="conversation">
-        <ol className="log" role="log" aria-label="Conversation" aria-live="polite">
-          {view.items.length === 0 && (
-            <li className="empty">Write what you want done in {state.project}.</li>
-          )}
-          {view.items.map((item) => (
-            <Message key={item.key} item={item} />
-          ))}
-          <li ref={end} className="end" aria-hidden="true" />
-        </ol>
-      </main>
+      {section === "runs" && (
+        <main className="page">
+          <Runs tick={runTick} act={act} />
+        </main>
+      )}
+      {section === "providers" && (
+        <main className="page">
+          <Providers act={act} />
+        </main>
+      )}
+      {section === "memory" && (
+        <main className="page">
+          <Memory act={act} />
+        </main>
+      )}
+      {section === "conversation" && (
+        <main className="conversation">
+          <ol className="log" role="log" aria-label="Conversation" aria-live="polite">
+            {view.items.length === 0 && (
+              <li className="empty">Write what you want done in {state.project}.</li>
+            )}
+            {view.items.map((item) => (
+              <Message key={item.key} item={item} />
+            ))}
+            <li ref={end} className="end" aria-hidden="true" />
+          </ol>
+        </main>
+      )}
 
       <footer className="bottom">
         {view.approvals.map((approval, i) => (
@@ -251,7 +318,7 @@ function Conversation(props: {
             focus={i === 0}
             answer={(allow) => {
               void act(() => post(`/api/approvals/${encodeURIComponent(approval.id)}`, { allow }));
-              composer.current?.focus();
+              if (section === "conversation") composer.current?.focus();
             }}
           />
         ))}
@@ -263,14 +330,16 @@ function Conversation(props: {
             {problem}
           </p>
         )}
-        <Composer
-          inputRef={composer}
-          busy={view.busy}
-          send={(text) => act(() => post("/api/chat", { text }))}
-          stop={() => {
-            void act(() => post("/api/chat/cancel"));
-          }}
-        />
+        {section === "conversation" && (
+          <Composer
+            inputRef={composer}
+            busy={view.busy}
+            send={(text) => act(() => post("/api/chat", { text }))}
+            stop={() => {
+              void act(() => post("/api/chat/cancel"));
+            }}
+          />
+        )}
       </footer>
     </div>
   );

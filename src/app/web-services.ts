@@ -30,12 +30,28 @@ export function realWebApi(version: string): WebApi {
               detail: error instanceof Error ? error.message : String(error),
             }));
             const enabled = providerEnabled(provider.id, env);
+            const ready = enabled && status.installed && status.signedIn;
+            // Asked only of a provider that can answer: switched on and signed in.
+            const usage = ready ? await provider.usage().catch(() => undefined) : undefined;
             return {
               id: provider.id,
               name: provider.name,
               enabled,
-              ready: enabled && status.installed && status.signedIn,
+              ready,
               detail: status.detail,
+              ...(usage
+                ? {
+                    usage: {
+                      limits: usage.limits.map((l) => ({
+                        label: l.label,
+                        used: l.used,
+                        ...(l.resets === undefined ? {} : { resets: l.resets }),
+                      })),
+                      ...(usage.note === undefined ? {} : { note: usage.note }),
+                      at: usage.at.toISOString(),
+                    },
+                  }
+                : {}),
             };
           }),
         );

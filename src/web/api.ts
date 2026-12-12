@@ -57,6 +57,16 @@ export interface WebProvider {
   readonly enabled: boolean;
   readonly ready: boolean;
   readonly detail: string;
+  /** Its plan's windows as the provider reports them (as /usage shows them), when it says. */
+  readonly usage?: {
+    readonly limits: readonly {
+      readonly label: string;
+      readonly used: number;
+      readonly resets?: string;
+    }[];
+    readonly note?: string;
+    readonly at: string;
+  };
 }
 
 export interface WebApiOptions {
@@ -214,6 +224,11 @@ export class WebApi {
         title: session.conversation.title,
         entries: session.conversation.entries,
       },
+      session: {
+        turns: session.turns,
+        usage: session.usage,
+        context: session.context ?? null,
+      },
       lastEvent: this.#seq,
     });
   }
@@ -332,24 +347,26 @@ export class WebApi {
   }
 
   #drive(runId: string, orchestrator: Orchestrator): ApiAnswer {
-    const done = orchestrator
-      .runWithReplans(runId)
-      .then(
-        (state) => {
-          this.#publish("run_ended", { run: runId, state });
-        },
-        (error: unknown) => {
-          this.#publish("run_ended", {
-            run: runId,
-            state: "failed",
-            error: error instanceof Error ? error.message : String(error),
-          });
-        },
-      )
-      .finally(() => {
-        if (this.#running?.runId === runId) this.#running = undefined;
-        orchestrator.close();
-      });
+    // The run is let go before its end is told, so a page that hears it can
+    // start the next one at once (one run at a time).
+    const release = () => {
+      if (this.#running?.runId === runId) this.#running = undefined;
+      orchestrator.close();
+    };
+    const done = orchestrator.runWithReplans(runId).then(
+      (state) => {
+        release();
+        this.#publish("run_ended", { run: runId, state });
+      },
+      (error: unknown) => {
+        release();
+        this.#publish("run_ended", {
+          run: runId,
+          state: "failed",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
     this.#running = { runId, orchestrator, done };
     return ok({ run: runId }, 202);
   }
@@ -592,7 +609,11 @@ export class WebApi {
           if (!run) return fail(404, `No run ${b} here.`);
           const report = (await this.#reader)?.report(b);
           return ok({
-            run,
+            run: {
+              ...run,
+              live:
+                this.#running?.runId === run.id || liveness(store, run.id).liveness === "running",
+            },
             tasks: store.tasks(b).map((t) => ({
               id: t.id,
               title: t.spec.title,
@@ -623,6 +644,45 @@ export class WebApi {
           const query = typeof body.q === "string" ? body.q.trim() : "";
           if (query === "") return fail(400, "Ask with ?q=…");
           return memoryAnswer(await session.vault.call("recall", { query, limit: 10 }));
+        }
+        // Only Grafeno's reading tools: the page shows the memory, it does not change it.
+        // A room as the agent enters it, what is known there and what is not
+        // (palace_reflect), and the rooms its memories were used with (engrams).
+        if (reading && b === "rooms" && c) {
+          const tool = !d
+            ? "palace_enter"
+            : d === "reflect"
+              ? "palace_reflect"
+              : d === "associated"
+                ? "palace_associate"
+                : undefined;
+          if (tool) return memoryAnswer(await session.vault.call(tool, { room: c }));
+        }
+        // One memory with its facts, how it changed, and the memories used with it.
+        if (reading && b === "nodes" && c) {
+          const tool = !d
+            ? "get_node"
+            : d === "timeline"
+              ? "timeline"
+              : d === "engrams"
+                ? "engrams"
+                : undefined;
+          if (tool) return memoryAnswer(await session.vault.call(tool, { id: c }));
+        }
+        // The memory's health: size, likely duplicates, weak memories, engrams
+        // that faded; and the contradictions on record.
+        if (reading && b === "health" && !c) {
+          const [maintain, contradictions] = await Promise.all([
+            session.vault.call("maintain", {}),
+            session.vault.call("contradictions", {}),
+          ]);
+          return {
+            status: 200,
+            body: {
+              maintain: memoryAnswer(maintain).body,
+              contradictions: memoryAnswer(contradictions).body,
+            },
+          };
         }
         break;
       }

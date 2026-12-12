@@ -98,7 +98,8 @@ pre {
 .where {
   margin: 0;
   color: var(--muted);
-  flex: 1;
+  /* Wraps to a line of its own before it gets narrower than this. */
+  flex: 1 1 16rem;
 }
 
 .mode {
@@ -275,4 +276,292 @@ button.primary {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 0.5rem 0.6rem;
+}
+
+/* Phase E4: views, runs, providers, memory. */
+.views {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.views button[aria-current="page"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+.page {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+}
+
+.page h2 {
+  font-size: 1.15rem;
+  margin: 0 0 0.6rem;
+}
+
+.page h3 {
+  font-size: 1rem;
+  margin: 0.4rem 0;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.runs,
+.memory {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1fr) 2fr;
+  gap: 1.5rem;
+  max-width: 80rem;
+  margin: 0 auto;
+}
+
+@media (max-width: 52rem) {
+  .runs,
+  .memory {
+    grid-template-columns: 1fr;
+  }
+}
+
+.runs ul,
+.memory ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.run-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.run-item[aria-current="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.run-request {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.badge {
+  display: inline-block;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  align-self: flex-start;
+}
+
+.badge.completed {
+  border-color: #2e7d32;
+  color: #2e7d32;
+}
+
+.badge.failed,
+.badge.cancelled {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.badge.running,
+.badge.review,
+.badge.waiting,
+.badge.paused {
+  border-color: var(--warn-line);
+  color: var(--warn-line);
+}
+
+@media (prefers-color-scheme: dark) {
+  .badge.completed {
+    border-color: #81c784;
+    color: #81c784;
+  }
+}
+
+.new-run {
+  margin-bottom: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+}
+
+.new-run summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.new-run form,
+.decide {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.new-run label,
+.decide label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+  align-items: flex-end;
+}
+
+label.check {
+  flex-direction: row;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+input,
+.new-run textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.3rem 0.5rem;
+}
+
+.buttons.start {
+  justify-content: flex-start;
+  margin: 0.5rem 0;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.5rem 0;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+tr.reason td {
+  border-bottom-width: 2px;
+}
+
+tr.reason p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0.3rem 0;
+}
+
+.plan,
+.room,
+.node,
+.provider {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.6rem 0.8rem;
+  margin: 0.6rem 0;
+}
+
+.page pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--panel);
+  padding: 0.5rem;
+  border-radius: 6px;
+}
+
+.providers {
+  max-width: 52rem;
+  margin: 0 auto;
+}
+
+.limit label {
+  display: grid;
+  grid-template-columns: 12rem 1fr 3.5rem;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.limit meter {
+  width: 100%;
+  height: 1rem;
+}
+
+.search {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+.search input {
+  flex: 1;
+}
+
+.node-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+ul.plain,
+ol.timeline {
+  margin: 0.3rem 0;
+  padding-left: 1.2rem;
+}
+
+.memory ul.plain {
+  list-style: disc;
+  display: block;
+}
+
+.reflection h4,
+.reflection h5,
+.node h4 {
+  margin: 0.6rem 0 0.2rem;
+}
+
+/* A long request reads in full on its run's page; the list shows its start. */
+.run-item .run-request {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.run-view h2 {
+  overflow-wrap: anywhere;
+  font-size: 1rem;
+}
+
+.others > summary {
+  cursor: pointer;
+  margin: 0.8rem 0 0.4rem;
+  color: var(--muted);
 }

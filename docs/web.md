@@ -5,7 +5,7 @@ interface in the browser that can also be installed as a desktop app,
 like n8n: install the package with npm, open it in a browser, and work
 with the subscriptions of the agents on the user's own computer.
 
-Status: **E1, E2 and E3 done** (2026-12-12); E4–E7 to build.
+Status: **E1–E4 done** (2026-12-12); E5–E7 to build.
 
 ## What it is
 
@@ -123,7 +123,7 @@ starts only when the user says so.
 | E1    | The local server: listen, pair, check     | Tests show it listens on 127.0.0.1 only; refuses a request without the cookie, with a foreign `Host` or `Origin`, or with a used or wrong pairing code; keeps only hashes; a revoked device is refused; a taken port is reported, not replaced   |
 | E2    | The API over the services (done)          | Every endpoint tested against the fake model and a real git repository: a chat turn streams text and tool calls; an approval waits and is answered; a run is started, paused, resumed and cancelled; the permission engine decides as in the CLI |
 | E3    | Interface: conversation, approvals (done) | Browser tests (Playwright) with the fake model: a turn with a tool call and an approval, cancel, reload keeps the conversation; keyboard only works; no errors in the console                                                                    |
-| E4    | The interface: runs, providers, memory    | Browser tests: a run's tasks change live; pause and cancel from the page; providers and usage shown as `/usage` shows them; the palace's rooms and a memory read                                                                                 |
+| E4    | Runs, providers, memory (done)            | Browser tests: a run's tasks change live; pause and cancel from the page; providers and usage shown as `/usage` shows them; the palace's rooms and a memory read                                                                                 |
 | E5    | Desktop: the PWA                          | The manifest is valid and the app installs in Edge; it opens in its own window, still paired; with the server down it says how to start it. Checked by hand on the user's PC with Smart App Control on: nothing is blocked                       |
 | E6    | Together with the command line            | A run started from the CLI in the background is followed and cancelled from the browser, and the other way round; the TUI and the browser at once on one project do not get in each other's way                                                  |
 | E7    | Install and documentation                 | `npm pack`, installed into a temporary prefix: `grafeno-agent web` works from the README alone; Grafeno missing is explained; the package carries no executable                                                                                  |
@@ -259,7 +259,55 @@ starts only when the user says so.
     the terminal's resume gets too. A reply that starts with blank lines
     no longer shows a gap.
   - Not yet: Markdown in replies, the list of past conversations (the API
-    has it), and runs, providers and memory (E4).
+    has it).
+- **E4, the interface: runs, providers and memory (done, 2026-12-12).**
+  A bar of four views: Conversation, Runs, Providers, Memory. A question
+  from a tool call still shows from any view.
+  - **Runs** (`ui/src/Runs.tsx`): the project's runs; a new run is planned
+    first (the plan shown as a table: task, kind, model, what it waits
+    for) and only starts when asked. A run's tasks change live: any run or
+    task event reads it again. Pause while a process runs it, Resume,
+    Cancel, Replan what failed (shown, then applied), the report. A task
+    held in review shows why, takes a note, and is approved and merged,
+    sent back or failed, as `grafeno-agent decide` does. A run's detail now
+    says whether it is live. While a run is going on, Start waits and says
+    why: a run reads "completed" a moment before the server has delivered
+    it and let it go (found by the tests as a 409).
+  - **Providers** (`ui/src/Providers.tsx`): each provider's switch, whether
+    it is ready, and its plan's windows as the provider reports them, as
+    `/usage` shows them (a bar per window, its percent and when it starts
+    again); what this session used (turns, tokens, context). The API asks
+    a provider for its usage only when it is switched on and signed in.
+    The ready ones come first; the rest are folded under "Not ready here",
+    each saying what it needs.
+  - **Memory** (`ui/src/Memory.tsx`): Grafeno is more than its palace, so
+    the view uses its newer reading tools too. The palace's rooms; a room
+    with what is known there and what is not (`palace_reflect`: counts by
+    evidence, conflicts, gaps, out of date, what to check next), the rooms
+    its memories were used with (`palace_associate`, from engrams), and
+    what the agent reads when it enters (`palace_enter`). A search
+    (`recall`); a memory with its facts (each one opens the other memory),
+    how it changed (`timeline`) and its engrams. Health: size, likely
+    duplicates, weak memories, groups to consolidate, engrams that faded,
+    contradictions (`maintain`, `contradictions`). **It only reads:** each
+    route names its one tool, and no route reaches a tool by name
+    (`test/web/api.test.ts` checks it, mutation-checked). Merging,
+    consolidating and forgetting stay with the agent and `/memory`.
+  - Browser tests, `test/web/ui.test.ts` (11 in all, 5 new): a run planned
+    and started from the page whose tasks change live until it completes;
+    pause, resume and cancel from the page; a task in review sent back with
+    a note; providers and usage, and switching one off; the palace, a
+    room's reflection, the health and a memory with its history.
+  - **Real check** (the built server on 7820, Codex and Grok, the Grafeno
+    container): the long csvkit run with its ten tasks and their models;
+    Codex's plan windows as `/usage` gives them; the csvkit room's
+    reflection, health, a search and a checkpoint with its facts and
+    history. Found: a long request filled the run list (now three lines),
+    the header squeezed the project and model into a column, and twenty
+    providers that cannot work here hid the two that can.
+  - Not used yet: Grafeno's collaboration tools (tasks under leases,
+    goals, `events_sync`). The orchestrator keeps its own store; whether
+    workers should claim their tasks in Grafeno is a separate decision.
 
 ## Not in this phase
 

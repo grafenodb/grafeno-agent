@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **The web interface: runs, providers and memory** (phase E4). Runs are
+  planned, started and followed live from the page; paused, resumed,
+  cancelled and replanned; a task held in review is approved, sent back
+  or failed with a note. Providers are switched on and off, and each
+  one's plan usage shows as `/usage` shows it, with this session's tokens.
+  Memory shows the palace's rooms, what is known in a room and what is
+  not, the rooms used with it, a search, a memory's facts, history and
+  engrams, and the memory's health; it only reads.
 - **The web interface: conversation and approvals** (phase E3): `grafeno-agent
 web` now opens a page where you talk to the agent. Replies, tool calls and
   their results arrive live; a call that needs your say waits as a card

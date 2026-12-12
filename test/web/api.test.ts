@@ -55,6 +55,7 @@ let cookie: string;
 let chatTurns: FakeTurn[];
 let workerWait: number;
 let events: WebEvent[];
+let vault: FakeVault;
 let stopEvents: () => void;
 const git = (...args: string[]) =>
   execFileSync("git", args, { cwd: repo, encoding: "utf8", windowsHide: true }).trim();
@@ -224,7 +225,7 @@ beforeEach(async () => {
     session: () =>
       AgentSession.start({
         config,
-        vault: new FakeVault(),
+        vault: (vault = new FakeVault()),
         store: new SessionStore(join(dir, "sessions"), [config.agentKey]),
         cwd: repo,
         makeModel: chatModel,
@@ -483,6 +484,38 @@ describe("the web API", { timeout: 60_000 }, () => {
     expect(Array.isArray((recalled.body.data as { results: unknown }).results)).toBe(true);
   });
 
+  it("reads the memory only through Grafeno's reading tools", async () => {
+    const reads: [string, string, Record<string, unknown>][] = [
+      ["/api/memory/rooms/r1", "palace_enter", { room: "r1" }],
+      ["/api/memory/rooms/r1/reflect", "palace_reflect", { room: "r1" }],
+      ["/api/memory/rooms/r1/associated", "palace_associate", { room: "r1" }],
+      ["/api/memory/nodes/n1", "get_node", { id: "n1" }],
+      ["/api/memory/nodes/n1/timeline", "timeline", { id: "n1" }],
+      ["/api/memory/nodes/n1/engrams", "engrams", { id: "n1" }],
+    ];
+    await call("/api/state");
+    for (const [path, tool, args] of reads) {
+      const before = vault.calls.length;
+      await call(path);
+      expect(vault.calls.slice(before)).toEqual([{ name: tool, args }]);
+    }
+    const before = vault.calls.length;
+    const health = await call("/api/memory/health");
+    expect(Object.keys(health.body).sort()).toEqual(["contradictions", "maintain"]);
+    expect(
+      vault.calls
+        .slice(before)
+        .map((c) => c.name)
+        .sort(),
+    ).toEqual(["contradictions", "maintain"]);
+    // Anything else is not a route: no other tool is reached from the page.
+    for (const path of ["/api/memory/rooms/r1/forget", "/api/memory/nodes/n1/merge"]) {
+      expect((await call(path)).status).toBe(404);
+    }
+    expect((await call("/api/memory/rooms/r1", { body: {} })).status).toBe(404);
+    expect(vault.calls.length).toBe(before + 2);
+  });
+
   it("plans a run, starts it, and its tasks change live until it completes", async () => {
     const planned = await call("/api/runs/plan", { body: { request: "Two files" } });
     expect(planned.status).toBe(200);
@@ -537,12 +570,16 @@ describe("the web API", { timeout: 60_000 }, () => {
     events.length = 0;
     expect((await call(`/api/runs/${run}/resume`, { body: {} })).status).toBe(202);
     expect((await event("run_ended", (d) => d.run === run)).data.state).toBe("completed");
+    // Heard ended, it is let go: the next run starts at once.
+    expect((await call("/api/state")).body.running).toBeNull();
     expect((await call(`/api/runs/${run}/resume`, { body: {} })).status).toBe(409);
 
     events.length = 0;
-    const second = String(
-      (await call(`/api/runs/plan/${String(another.body.plan)}/start`, { body: {} })).body.run,
-    );
+    const startedSecond = await call(`/api/runs/plan/${String(another.body.plan)}/start`, {
+      body: {},
+    });
+    expect(startedSecond.status).toBe(202);
+    const second = String(startedSecond.body.run);
     await event("task", (d) => d.run === second && d.state === "running");
     expect((await call(`/api/runs/${second}/cancel`, { body: {} })).status).toBe(200);
     expect((await event("run_ended", (d) => d.run === second)).data.state).toBe("cancelled");
