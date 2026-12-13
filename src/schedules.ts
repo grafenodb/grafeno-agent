@@ -5,7 +5,16 @@
  * while it was down runs once when it comes back.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { settingsPath } from "./settings-file.js";
 
@@ -270,6 +279,40 @@ export class ScheduleStore {
     );
   }
 
+  /**
+   * Takes the right to run tasks, so the web server and the system's
+   * scheduler never run them at once: how to give it back, or nothing when
+   * another process holds it (one that died does not keep it).
+   */
+  lock(): (() => void) | undefined {
+    const path = `${this.file}.lock`;
+    mkdirSync(dirname(path), { recursive: true });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const fd = openSync(path, "wx");
+        writeFileSync(fd, String(process.pid));
+        closeSync(fd);
+        return () => {
+          try {
+            unlinkSync(path);
+          } catch {
+            // Gone already.
+          }
+        };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        const holder = Number(readFileSync(path, "utf8").trim());
+        if (Number.isInteger(holder) && holder > 0 && alive(holder)) return undefined;
+        try {
+          unlinkSync(path);
+        } catch {
+          // Another took it meanwhile: the next try says.
+        }
+      }
+    }
+    return undefined;
+  }
+
   remove(id: string): boolean {
     const list = this.list();
     const rest = list.filter((s) => s.id !== id);
@@ -329,4 +372,14 @@ function check(
     ...(typeof input.changes === "boolean" ? { changes: input.changes } : {}),
     ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
   };
+}
+
+/** Whether a process is still there. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
 }

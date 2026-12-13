@@ -33,6 +33,13 @@ interface ProviderRow {
   readonly enabled: boolean;
 }
 
+interface SystemStatus {
+  readonly supported: boolean;
+  readonly installed: boolean;
+  readonly every?: number;
+  readonly detail: string;
+}
+
 type Repeat = "hourly" | "daily" | "weekdays" | "weekly" | "custom";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -73,6 +80,7 @@ export function Schedules(props: {
   const [projects, setProjects] = useState<readonly Project[]>([]);
   const [providers, setProviders] = useState<readonly ProviderRow[]>([]);
   const [making, setMaking] = useState(false);
+  const [system, setSystem] = useState<SystemStatus | undefined>();
 
   const load = useCallback(async () => {
     const read = await get<{ schedules: Schedule[] }>("/api/schedules");
@@ -81,6 +89,12 @@ export function Schedules(props: {
 
   useEffect(() => {
     void load();
+    void get<{ system: SystemStatus | null }>("/api/schedules/system").then(
+      (read) => {
+        setSystem(read.system ?? undefined);
+      },
+      () => undefined,
+    );
     void get<{ projects: Project[] }>("/api/projects").then(
       (read) => {
         setProjects(read.projects);
@@ -125,6 +139,34 @@ export function Schedules(props: {
           New task
         </button>
       </div>
+      {system && (
+        <div className="schedule-system" aria-label="With the server off">
+          {system.supported ? (
+            <label className="switch-line">
+              <span>
+                <strong>Also with the web server off</strong>
+                <span className="muted"> · Windows Task Scheduler</span>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Run them with Task Scheduler"
+                checked={system.installed}
+                onChange={(e) => {
+                  const installed = e.target.checked;
+                  void act(async () => {
+                    const read = await post<{ system: SystemStatus }>("/api/schedules/system", {
+                      installed,
+                    });
+                    setSystem(read.system);
+                  });
+                }}
+              />
+            </label>
+          ) : null}
+          <p className="muted">{system.detail}</p>
+        </div>
+      )}
       {making && (
         <ScheduleForm
           projects={projects}

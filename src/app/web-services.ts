@@ -12,6 +12,7 @@ import { NotAProject, WebApi, type WebProvider } from "../web/api.js";
 import { loadConfig } from "../config.js";
 import { readEngrams, readGraph } from "./memory-graph.js";
 import { ScheduleStore } from "../schedules.js";
+import { systemScheduler } from "./schedule-system.js";
 import { addProject, loadProjects, removeProject, setProjectFolders } from "../projects.js";
 import {
   clearLeftoversEverywhere,
@@ -27,13 +28,14 @@ import { realServices } from "./services.js";
  * The web API on the user's own settings, Grafeno and providers: the same
  * session the terminal starts, and runs made as `grafeno-agent run` makes them.
  */
-export function realWebApi(version: string): WebApi {
+export function realWebApi(version: string, options: { timer?: boolean } = {}): WebApi {
   const services = realServices(version);
   const env = process.env;
   const api = new WebApi({
     session: (cwd) => services.start(cwd ? { cwd } : undefined),
     home: conversationsHome(),
     schedules: new ScheduleStore(),
+    system: systemScheduler(),
     orchestrator: (settings, extra, cwd) =>
       createOrchestrator({ ...settings, ...(cwd ? { cwd } : {}) }, extra),
     describePlan,
@@ -148,7 +150,7 @@ export function realWebApi(version: string): WebApi {
     },
   });
   // Scheduled tasks run while the web server is up.
-  api.startSchedules();
+  if (options.timer !== false) api.startSchedules();
   return api;
 }
 

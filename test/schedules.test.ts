@@ -1,7 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cronAdvice, TASK_NAME, windowsScheduler } from "../src/app/schedule-system.js";
+import { schedulesCommand } from "../src/app/schedules-command.js";
 import { isDue, nextOf, nextRun, parseCron, ScheduleStore } from "../src/schedules.js";
 
 const at = (text: string) => new Date(text);
@@ -86,5 +88,97 @@ describe("the scheduled tasks", () => {
     expect(() => store.update(made.id, { changes: "yes" })).toThrow(/true or false/);
     expect(store.remove(made.id)).toBe(true);
     expect(store.list()).toEqual([]);
+  });
+});
+
+describe("one runner at a time", () => {
+  it("lets one process take the lock, and takes it back from one that died", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ga-lock-"));
+    try {
+      const store = new ScheduleStore(join(dir, "schedules.json"));
+      const release = store.lock();
+      expect(release).toBeTypeOf("function");
+      expect(store.lock()).toBeUndefined();
+      release?.();
+      // A lock left by a process that is gone.
+      writeFileSync(join(dir, "schedules.json.lock"), "999999999");
+      const again = store.lock();
+      expect(again).toBeTypeOf("function");
+      again?.();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Task Scheduler", () => {
+  it("is set with schtasks, hidden, and says how often it runs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ga-sys-"));
+    try {
+      const calls: string[][] = [];
+      let installed = false;
+      const scheduler = windowsScheduler({
+        launcher: join(dir, "run.vbs"),
+        command: ["C:\\node.exe", "C:\\agent\\cli.js", "schedules", "run-due"],
+        runner: (file, args) => {
+          calls.push([file, ...args]);
+          if (args[0] === "/Create") installed = true;
+          if (args[0] === "/Delete") installed = false;
+          if (args[0] === "/Query") {
+            return Promise.resolve(
+              installed
+                ? { code: 0, out: "<Repetition><Interval>PT5M</Interval></Repetition>" }
+                : { code: 1, out: "ERROR: not found" },
+            );
+          }
+          return Promise.resolve({ code: 0, out: "SUCCESS" });
+        },
+      });
+      expect((await scheduler.status()).installed).toBe(false);
+      const on = await scheduler.install(5);
+      expect(on).toMatchObject({ installed: true, every: 5 });
+      expect(calls.find((c) => c[1] === "/Create")).toEqual(
+        expect.arrayContaining(["/TN", TASK_NAME, "/SC", "MINUTE", "/MO", "5"]),
+      );
+      const vbs = readFileSync(join(dir, "run.vbs"), "utf8");
+      expect(vbs).toContain('""C:\\node.exe"" ""C:\\agent\\cli.js"" ""schedules"" ""run-due""');
+      expect(vbs).toContain(", 0, False");
+      await expect(scheduler.install(0)).rejects.toThrow(/1 to 60/);
+      expect((await scheduler.uninstall()).installed).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs from the command line what is due, and says what it did", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ga-cmd-"));
+    try {
+      const store = new ScheduleStore(join(dir, "schedules.json"));
+      const made = store.add(
+        { name: "Due", prompt: "p", when: "@hourly" },
+        at("2020-01-01T00:00:00"),
+      );
+      const said: string[] = [];
+      const options = {
+        say: (line: string) => said.push(line),
+        store,
+        system: cronAdvice,
+        runDue: () => {
+          store.ran(made.id, new Date(), { at: new Date().toISOString(), ok: true, text: "ok" });
+          return Promise.resolve();
+        },
+      };
+      expect(await schedulesCommand(["run-due"], options)).toBe(0);
+      expect(said.at(-1)).toBe("Due: done");
+      // Noted beside its own list, nowhere else.
+      expect(readFileSync(join(dir, "schedules.log"), "utf8")).toMatch(/Due: done\n$/);
+      said.length = 0;
+      expect(await schedulesCommand(["run-due"], options)).toBe(0);
+      expect(said).toEqual([]);
+      expect(await schedulesCommand(["install"], options)).toBe(1);
+      expect(said.at(-1)).toMatch(/crontab/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

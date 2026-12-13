@@ -809,6 +809,37 @@ describe("the web API", { timeout: 60_000 }, () => {
     expect((await make()).status).toBe(200);
   });
 
+  it("switches the system's scheduler on and off for the tasks", async () => {
+    let installed = false;
+    const status = () => ({ supported: true, installed, detail: installed ? "on" : "off" });
+    const withSystem = new WebApi({
+      ...options,
+      system: {
+        status: () => Promise.resolve(status()),
+        install: () => {
+          installed = true;
+          return Promise.resolve(status());
+        },
+        uninstall: () => {
+          installed = false;
+          return Promise.resolve(status());
+        },
+      },
+    });
+    const route = (method: string, body: Record<string, unknown> = {}) =>
+      withSystem.route(method, "/api/schedules/system", body);
+    expect((await route("GET")).body).toEqual({ system: status() });
+    expect((await route("POST", { installed: true })).body).toMatchObject({
+      system: { installed: true },
+    });
+    expect((await route("POST", { installed: false })).body).toMatchObject({
+      system: { installed: false },
+    });
+    expect((await route("POST", {})).status).toBe(400);
+    // Without one: none to show.
+    expect((await call("/api/schedules/system")).body).toEqual({ system: null });
+  });
+
   it("changes the folders of a project already made", async () => {
     const made = await call("/api/projects/new", { body: { name: "multi" } });
     const path = (made.body.project as { path: string }).path;

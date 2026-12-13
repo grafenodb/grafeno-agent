@@ -2580,3 +2580,16 @@ button.brand:hover {
   margin: 0;
   color: var(--error);
 }
+
+.schedule-system {
+  padding: 0.7rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.schedule-system p {
+  margin: 0.3rem 0 0;
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}

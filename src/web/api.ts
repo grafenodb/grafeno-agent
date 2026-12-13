@@ -21,6 +21,7 @@ import { liveness } from "../orchestrator/supervisor.js";
 import { describeReport } from "../orchestrator/telemetry.js";
 import type { ProjectEntry, ProjectLeftovers } from "../projects.js";
 import { isDue, nextOf, type Schedule, type ScheduleStore } from "../schedules.js";
+import type { SystemScheduler } from "../app/schedule-system.js";
 import type { Provider } from "../providers/types.js";
 
 /**
@@ -115,6 +116,8 @@ export interface WebApiOptions {
   readonly home?: string;
   /** Scheduled tasks: kept here, run by `tick` (the server calls it every half minute). */
   readonly schedules?: ScheduleStore;
+  /** The system's scheduler (Task Scheduler), to run them with the server off. */
+  readonly system?: SystemScheduler;
   /**
    * A memory's graph, and a memory's engrams: a project's (by its folder) or,
    * with null, the one outside projects. Only reads.
@@ -715,8 +718,15 @@ export class WebApi {
   async tick(now = new Date()): Promise<void> {
     const store = this.#options.schedules;
     if (!store || this.#scheduled) return;
-    for (const schedule of store.list()) {
-      if (isDue(schedule, now)) await this.#runSchedule(schedule, now);
+    // Another process (the system's scheduler) may be running them.
+    const release = store.lock();
+    if (!release) return;
+    try {
+      for (const schedule of store.list()) {
+        if (isDue(schedule, now)) await this.#runSchedule(schedule, now);
+      }
+    } finally {
+      release();
     }
   }
 
@@ -835,6 +845,18 @@ export class WebApi {
         const store = this.#options.schedules;
         if (!store) break;
         if (reading && !b) return ok({ schedules: store.list().map((s) => this.#scheduleView(s)) });
+        if (b === "system" && !c) {
+          const system = this.#options.system;
+          if (!system) return reading ? ok({ system: null }) : fail(404, "Not available here.");
+          try {
+            if (reading) return ok({ system: await system.status() });
+            if (body.installed === true) return ok({ system: await system.install(5) });
+            if (body.installed === false) return ok({ system: await system.uninstall() });
+            return fail(400, 'Send {"installed": true} or false.');
+          } catch (error) {
+            return fail(502, error instanceof Error ? error.message : String(error));
+          }
+        }
         try {
           if (!reading && !b) return ok({ schedule: this.#scheduleView(store.add(body)) });
           if (!reading && b && !c) {
@@ -851,7 +873,9 @@ export class WebApi {
           const schedule = store.get(b);
           if (!schedule) return fail(404, "No such scheduled task.");
           if (this.#scheduled) return fail(409, "A scheduled task is running: wait for it.");
-          void this.#runSchedule(schedule, new Date());
+          const release = store.lock();
+          if (!release) return fail(409, "Scheduled tasks are running elsewhere: wait for them.");
+          void this.#runSchedule(schedule, new Date()).finally(release);
           return ok({ started: true });
         }
         break;

@@ -206,6 +206,12 @@ starts only when the user says so.
     `schedule_started` and `schedule_ended` events; a missed run runs once
     at the next start. A task runs in a session of its own, with no one
     to approve: what would be asked is refused unless `changes` is true.
+    `GET /api/schedules/system` says whether the system's scheduler runs
+    them with the server off (null where it cannot be set from here);
+    `POST /api/schedules/system {installed}` registers or removes the
+    Windows Task Scheduler task "Grafeno Agent\Scheduled tasks". From the
+    command line: `grafeno-agent schedules [run-due | install [--every N] |
+uninstall | status]`.
   - **Commands as they run:** a command's output comes as `tool_output`
     events a few times a second (with the agent's secrets kept out, even
     one split between two chunks). They are not kept for a browser that

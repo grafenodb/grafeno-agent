@@ -97,6 +97,9 @@ Commands:
                  Grafeno). Gemini: its tier (free or paid). OpenRouter: free models only
                  (the default) or paid ones. Either may join Auto only if you say so.
                  logout <provider> removes it. Claude and Codex sign in with their own programs.
+  schedules [run-due | install [--every N] | uninstall | status]
+                 The scheduled tasks; install has Windows' Task Scheduler
+                 run them (every 5 minutes) also with the web server off.
   web [--port N] [--no-open]
                  The web interface's server, on this computer only (127.0.0.1, port 7820
                  or AGENT_WEB_PORT). It opens a link that pairs the browser once; a paired
@@ -1236,6 +1239,20 @@ async function main(argv: readonly string[]): Promise<number> {
         saveSettings: (values) => {
           updateSettings(values);
           for (const [name, value] of Object.entries(values)) process.env[name] = value;
+        },
+      });
+    }
+    case "schedules": {
+      const { schedulesCommand } = await import("./app/schedules-command.js");
+      const { systemScheduler } = await import("./app/schedule-system.js");
+      return schedulesCommand(argv.slice(1), {
+        say: (line) => {
+          console.log(line);
+        },
+        system: systemScheduler,
+        runDue: async () => {
+          const { realWebApi } = await import("./app/web-services.js");
+          await realWebApi(version(), { timer: false }).tick();
         },
       });
     }

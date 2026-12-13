@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Scheduled tasks with the web server off.** On Windows, a switch on the
+  Scheduled page (or `grafeno-agent schedules install`) has Task Scheduler
+  run `grafeno-agent schedules run-due` every 5 minutes while you are
+  signed in, hidden, with no password stored; `schedules uninstall` takes
+  it away. A lock beside the list keeps the web server and Task Scheduler
+  from running tasks at once; each run is noted in `schedules.log`.
+  Elsewhere, `schedules status` gives the crontab line to add.
+- The folder picker no longer shows a slow earlier listing over the
+  folder asked for after it.
 - **Scheduled tasks.** A page of the web (Scheduled) keeps tasks for the
   agent to do by itself at set times: every hour, every day, Monday to
   Friday, once a week or any cron expression, in a project or outside

@@ -22,9 +22,14 @@ export function FolderPicker(props: {
   const [typed, setTyped] = useState("");
   const [ticked, setTicked] = useState<readonly string[]>([]);
 
+  // Only the last folder asked for is shown: a slow earlier answer (the
+  // first, of the home folder) does not replace it when it comes late.
+  const asked = useRef(0);
   const go = (path?: string) => {
     const query = new URLSearchParams(path ? { path } : {});
+    const mine = ++asked.current;
     void get<Listing>(`/api/folders?${query.toString()}`).then((read) => {
+      if (mine !== asked.current) return;
       setListing(read);
       setTyped(read.path);
     });
