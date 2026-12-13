@@ -24,14 +24,17 @@ export function FolderPicker(props: {
 
   // Only the last folder asked for is shown: a slow earlier answer (the
   // first, of the home folder) does not replace it when it comes late.
+  // Nor does it replace a path typed while it was on its way.
   const asked = useRef(0);
+  const edits = useRef(0);
   const go = (path?: string) => {
     const query = new URLSearchParams(path ? { path } : {});
     const mine = ++asked.current;
+    const typing = edits.current;
     void get<Listing>(`/api/folders?${query.toString()}`).then((read) => {
       if (mine !== asked.current) return;
       setListing(read);
-      setTyped(read.path);
+      if (typing === edits.current) setTyped(read.path);
     });
   };
   useEffect(() => {
@@ -64,6 +67,7 @@ export function FolderPicker(props: {
           aria-label="Folder path"
           value={typed}
           onChange={(e) => {
+            edits.current++;
             setTyped(e.target.value);
           }}
         />

@@ -556,6 +556,8 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     await dialog.getByRole("button", { name: "Add", exact: true }).click();
     await dialog.getByRole("button", { name: "Browse…" }).click();
     const picker = page.getByRole("dialog", { name: "Choose folders" });
+    // Its first listing (the home folder) in first, so it does not land on what is typed.
+    await picker.getByRole("list", { name: /^Folders in / }).waitFor();
     await picker.getByRole("textbox", { name: "Folder path" }).fill(extra);
     await picker.getByRole("button", { name: "Go", exact: true }).click();
     await picker.getByRole("checkbox", { name: "This folder" }).check();
