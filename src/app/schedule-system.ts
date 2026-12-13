@@ -6,7 +6,7 @@
  * add is said.
  */
 import { execFile } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { schedulesFile } from "../schedules.js";
@@ -112,6 +112,7 @@ export function windowsScheduler(
       const now = await status();
       if (gone.code !== 0 && now.installed)
         throw new Error(`Task Scheduler refused: ${gone.out.trim()}`);
+      rmSync(launcher, { force: true });
       return now;
     },
   };

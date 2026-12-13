@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -145,6 +145,7 @@ describe("Task Scheduler", () => {
       expect(vbs).toContain(", 0, False");
       await expect(scheduler.install(0)).rejects.toThrow(/1 to 60/);
       expect((await scheduler.uninstall()).installed).toBe(false);
+      expect(existsSync(join(dir, "run.vbs"))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
