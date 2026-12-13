@@ -14,6 +14,9 @@ import { readEngrams, readGraph } from "./memory-graph.js";
 import { ScheduleStore } from "../schedules.js";
 import { systemScheduler } from "./schedule-system.js";
 import { readUsage } from "../usage-ledger.js";
+import { spawn } from "node:child_process";
+import { storagePlaces } from "./storage-places.js";
+import { realExtensions } from "./extensions.js";
 import { addProject, loadProjects, removeProject, setProjectFolders } from "../projects.js";
 import {
   clearLeftoversEverywhere,
@@ -38,6 +41,8 @@ export function realWebApi(version: string, options: { timer?: boolean } = {}): 
     schedules: new ScheduleStore(),
     system: systemScheduler(),
     usage: (since) => readUsage({ since }),
+    storage: { places: storagePlaces, reveal },
+    extensions: realExtensions(),
     orchestrator: (settings, extra, cwd) =>
       createOrchestrator({ ...settings, ...(cwd ? { cwd } : {}) }, extra),
     describePlan,
@@ -281,4 +286,17 @@ export function conversationsHome(): string {
   const home = join(dirname(settingsPath()), "conversations");
   mkdirSync(home, { recursive: true });
   return home;
+}
+
+/** Opens a folder in the system's file manager (a file: the folder it is in, with it chosen). */
+export function reveal(path: string): void {
+  const [command, args] =
+    process.platform === "win32"
+      ? ["explorer.exe", path.endsWith(".jsonl") ? [`/select,${path}`] : [path]]
+      : process.platform === "darwin"
+        ? ["open", path.endsWith(".jsonl") ? ["-R", path] : [path]]
+        : ["xdg-open", [path.endsWith(".jsonl") ? dirname(path) : path]];
+  const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: false });
+  child.on("error", () => undefined);
+  child.unref();
 }

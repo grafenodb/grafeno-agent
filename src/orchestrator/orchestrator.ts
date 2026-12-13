@@ -75,10 +75,11 @@ export { dataDir };
 
 /** Where a project's runs are kept, in the data folder. */
 export function runStoreFile(root: string, project: string): string {
-  return join(root, "runs", `${folderOf(project)}.db`);
+  return join(root, "runs", `${runFolderOf(project)}.db`);
 }
 
-function folderOf(name: string): string {
+/** A project's name as a folder or file name of the data folder. */
+export function runFolderOf(name: string): string {
   return name.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 60) || "_";
 }
 
@@ -269,7 +270,7 @@ export class Orchestrator {
 
   constructor(private readonly options: OrchestratorOptions) {
     const root = options.dataDir ?? dataDir();
-    const folder = folderOf(options.project.name);
+    const folder = runFolderOf(options.project.name);
     this.store = options.store ?? new SqliteStore(join(root, "runs", `${folder}.db`));
     this.metrics =
       options.metrics === false

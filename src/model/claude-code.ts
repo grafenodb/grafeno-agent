@@ -90,8 +90,9 @@ class ClaudeCodeConversation implements Conversation {
   ) {}
 
   async start(): Promise<void> {
-    this.#tools = await serveTools(this.conversation.tools.tools, (name, input) =>
-      this.#runTool(name, input),
+    this.#tools = await serveTools(
+      this.conversation.tools.everyTool ?? this.conversation.tools.tools,
+      (name, input) => this.#runTool(name, input),
     );
     // A private folder: the working directory (so no project's settings
     // apply) and the files that carry the system prompt and the MCP secret.

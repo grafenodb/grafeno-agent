@@ -9,6 +9,15 @@ export const COMMANDS: readonly Command[] = [
   { name: "help", description: "Commands and keys" },
   { name: "new", description: "Start a new conversation (the current one is kept)" },
   {
+    name: "attach",
+    description: "Attach a file (document, image, data) to your next message: /attach <path>",
+  },
+  {
+    name: "delete",
+    description: "Delete this conversation for good, with its files (/delete yes); a new one opens",
+  },
+  { name: "files", description: "Where the agent keeps conversations, attached files, runs" },
+  {
     name: "resume",
     description: "Take up an earlier conversation of this project, or delete one",
     aliases: ["sessions"],
@@ -82,15 +91,16 @@ export const COMMANDS: readonly Command[] = [
   },
   {
     name: "skills",
-    description: "The skills the agent can use (install: grafeno-agent skills add)",
+    description: "The skills the agent can use; /skills add <owner/repo>, /skills remove <name>",
   },
   {
     name: "mcp",
-    description: "MCP servers: Grafeno's own (always on) and yours (add: grafeno-agent mcp add)",
+    description:
+      "MCP servers (connectors): /mcp add <name> -- <command> | --url <url>, /mcp disable|enable|remove <name>",
   },
   {
     name: "plugins",
-    description: "Services the agent works with: GitHub, GitLab (on: grafeno-agent plugins enable)",
+    description: "Services the agent works with: GitHub, GitLab; /plugins enable|disable <id>",
   },
   { name: "upkeep", description: "Report on the memory: duplicates, contradictions" },
   { name: "sidebar", description: "Show or hide the side panel (ctrl+b)" },

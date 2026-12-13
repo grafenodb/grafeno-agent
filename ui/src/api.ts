@@ -35,6 +35,18 @@ export async function post<T>(path: string, body: unknown = {}): Promise<T> {
   );
 }
 
+/** Sends a file as it is (its bytes), to be attached to the next message. */
+export async function upload<T>(path: string, file: Blob, name: string): Promise<T> {
+  return answer<T>(
+    await fetch(`${path}?${new URLSearchParams({ name }).toString()}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    }),
+  );
+}
+
 /** The pairing going on, so a second load waits for it instead of racing it. */
 let pairing: Promise<"paired" | "refused"> | undefined;
 

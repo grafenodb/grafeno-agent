@@ -16,6 +16,23 @@ import { answerId, type Vault, type VaultAnswer } from "./vault.js";
 export const ROOM = "General";
 export const LOCI = ["Decisions", "Facts", "Preferences", "Open questions", "Notes"] as const;
 
+/**
+ * The memory tools always offered: looking up, storing, linking and saving
+ * where the work stands. The rest (the palace's, the timeline, marking and
+ * forgetting) wait in the "memory" group until the model loads it, so a
+ * plain conversation does not carry their descriptions every turn.
+ */
+export const CORE_MEMORY_TOOLS: ReadonlySet<string> = new Set([
+  "context",
+  "recall",
+  "remember",
+  "relate",
+  "get_node",
+  "checkpoint",
+  "resume",
+  "revise",
+]);
+
 /** The memory tools the model gets, from the ones Grafeno offers. */
 export const MEMORY_TOOLS = [
   "context",
@@ -335,7 +352,7 @@ ${this.#agentsPolicy()}
 - Storing what memory already holds is refused, and you are told which memory holds it: use update on that one if something about it changed.
 - When something stopped being true (a decision taken again, a fact that changed), do not leave both: call revise with the old memory's id, the new text and the reason. It stores the new version, relates it with supersedes and marks the old one obsolete, in one call. A fact (a relation) that ended is closed with forget, mode "invalidate"; memories themselves are never deleted.
 - Say how memories turned out: feedback "useful" when one helped, "wrong" when it misled, "verified" when you checked it against a source.
-- When unsure what is known, use palace_reflect: keep verified facts, claims and inferences apart, and say plainly what is not known.
+- When unsure what is known, use palace_reflect (load_tools loads the "memory" group): keep verified facts, claims and inferences apart, and say plainly what is not known.
 - When the session ends you will be asked to save a checkpoint: the present state of the work, not a story of the session. Save one too when you finish a piece of work (a change made and checked), so the next session, yours or another agent's, goes on from there.
 - Use memory quietly: do not announce that you will look in memory or in Grafeno, or that you saved something; use the tools and talk about the work. Mention memory only when it matters to the person (something known from before, or out of date).
 
@@ -449,7 +466,10 @@ ${this.brief}`;
   async tools(): Promise<Tool[]> {
     const offered = await this.options.vault.tools();
     const wanted = new Set<string>(MEMORY_TOOLS);
-    const tools = offered.filter((tool) => wanted.has(tool.name)).map((tool) => this.#tool(tool));
+    const tools = offered
+      .filter((tool) => wanted.has(tool.name))
+      .map((tool) => this.#tool(tool))
+      .map((tool) => (CORE_MEMORY_TOOLS.has(tool.name) ? tool : { ...tool, group: "memory" }));
     if (offered.some((tool) => tool.name === "remember")) tools.push(this.#reviseTool());
     return tools;
   }

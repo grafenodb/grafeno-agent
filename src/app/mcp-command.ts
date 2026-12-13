@@ -36,6 +36,7 @@ grafeno-agent mcp add <name> -- <command> [args…]   a program on this computer
 grafeno-agent mcp add <name> --url <url>            a server at a URL (Streamable HTTP)
                  [--header Name=value]…              (value may be \${VAR}: kept in the environment)
 grafeno-agent mcp remove <name>
+grafeno-agent mcp disable|enable <name>             keep it, but do not connect it (or connect it again)
 Adding connects to the server first: it is kept only when it answers (--force keeps it anyway).`;
 
 /**
@@ -127,6 +128,31 @@ export async function mcpCommand(
       );
       say(
         "Its tools reach the agent from its next session; those that change things ask you first.",
+      );
+      return 0;
+    }
+    case "enable":
+    case "disable":
+    case "on":
+    case "off": {
+      const name = args[1] ?? "";
+      const on = sub === "enable" || sub === "on";
+      if (name.toLowerCase() === GRAFENO_MCP) {
+        say("grafeno is the agent's own MCP server (its memory): it is always on.");
+        return 2;
+      }
+      const server = loadMcpConfig(path).servers[name];
+      if (!server) {
+        say(`No MCP server is named ${name}.`);
+        return 1;
+      }
+      const rest: McpServerConfig = { ...server };
+      delete (rest as { disabled?: boolean }).disabled;
+      saveMcpServer(name, on ? rest : { ...rest, disabled: true }, path);
+      say(
+        on
+          ? `${name} is on: its tools reach the agent from its next session.`
+          : `${name} is off: kept, not connected.`,
       );
       return 0;
     }

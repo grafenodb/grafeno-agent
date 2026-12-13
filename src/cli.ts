@@ -57,7 +57,7 @@ Commands:
   init     Set up: --include-grafeno (Grafeno runs on this computer), or
            --grafeno-url <url> --key <key> (a Grafeno server you have).
   check    Check the settings, that Grafeno answers and that the agent's key works.
-  mcp [add|remove]
+  mcp [add|remove|enable|disable]
                  External MCP servers (mcp.json next to the settings): their tools reach
                  the agent, asking you before they change anything. A server is checked
                  when it is added. grafeno-agent mcp help says more.
@@ -100,6 +100,8 @@ Commands:
                  Grafeno). Gemini: its tier (free or paid). OpenRouter: free models only
                  (the default) or paid ones. Either may join Auto only if you say so.
                  logout <provider> removes it. Claude and Codex sign in with their own programs.
+  files          Where the agent keeps what it makes: conversations, attached files,
+                 runs, the usage ledger and its settings. The web's right panel shows the same.
   stats [--days N]
                  What the agent spent in the last N days (default 7): its busiest
                  models and projects, tokens as each provider reported them, and
@@ -1314,6 +1316,22 @@ async function main(argv: readonly string[]): Promise<number> {
           for (const [name, value] of Object.entries(values)) process.env[name] = value;
         },
       });
+    }
+    case "files": {
+      // Where the agent keeps what it makes, for this folder's project.
+      const { storagePlaces } = await import("./app/storage-places.js");
+      const { SessionStore } = await import("./sessions/store.js");
+      const { existsSync } = await import("node:fs");
+      const project = detectProject(process.cwd(), process.env.AGENT_PROJECT);
+      const latest = new SessionStore().list(project.name)[0]?.id ?? "none";
+      for (const place of storagePlaces(project.name, latest)) {
+        if (place.id === "attachments" && latest === "none") continue;
+        console.log(
+          `${(place.id === "attachments" ? "Last conversation's files" : place.label).padEnd(26)} ${existsSync(place.path) ? place.path : `${place.path} (nothing yet)`}`,
+        );
+        console.log(`${" ".repeat(26)} ${place.note}`);
+      }
+      return 0;
     }
     case "stats": {
       const { statsCommand } = await import("./app/stats-command.js");

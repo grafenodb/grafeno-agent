@@ -423,6 +423,15 @@ uninstall | status]`.
     (`POST /api/model {"provider", "conversation": true}`), leaving the
     default alone. Claude Code streams its text (`--include-partial-
 messages`); other agents' whole messages are revealed progressively.
+    Files attached to a message: `POST /api/attachments?name=` with the
+    bytes (same-origin, 25 MB), then `POST /api/chat {"text", "files":
+[names]}`; `GET /api/attachments/:conversation/:name` serves one back
+    (images inline). `POST /api/sessions/:id/delete` deletes the open one
+    too (a new one opens) or another project's (`{"project": folder}`).
+    Extensions: `GET /api/extensions`, `POST /api/extensions/skills|mcp|
+plugins {action, …}`, each run as the command line's own command.
+    Where the agent keeps its files: `GET /api/storage`,
+    `POST /api/storage/open {"id"}` (only a place it lists).
     Providers are listed at once and checked one by one
     (`GET /api/providers/:id/status`), each failure named. The logo opens
     a home page.

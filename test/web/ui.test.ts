@@ -172,6 +172,7 @@ let server: WebServer;
 let api: WebApi;
 let devices: DeviceStore;
 let chatTurns: FakeTurn[];
+let dataBefore: string | undefined;
 let page: Page;
 let problems: string[];
 let multiProviders = false;
@@ -212,6 +213,9 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "ga-ui-"));
+    // Attached files go to the data folder: the test's own.
+    dataBefore = process.env.GRAFENO_AGENT_DATA;
+    process.env.GRAFENO_AGENT_DATA = join(dir, "data");
     repo = join(dir, "project");
     mkdirSync(repo);
     const git = (...args: string[]) =>
@@ -427,6 +431,8 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
   });
 
   afterEach(async () => {
+    if (dataBefore === undefined) delete process.env.GRAFENO_AGENT_DATA;
+    else process.env.GRAFENO_AGENT_DATA = dataBefore;
     await page.context().close();
     await api.close();
     await server.close();
@@ -634,6 +640,36 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     };
     expect(after.conversation.id).toBe(before);
     await page.getByRole("log").getByText("Remember the plan").waitFor();
+  });
+
+  it("attaches files to a message: chips while it is written, shown in the conversation", async () => {
+    let told = "";
+    chatTurns = [
+      (context) => {
+        told = context.message;
+        return [{ say: "Seen." }];
+      },
+    ];
+    await open();
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    await page.getByLabel("Files to attach").setInputFiles([
+      { name: "dot.png", mimeType: "image/png", buffer: png },
+      { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Friday") },
+    ]);
+    const chips = page.getByRole("list", { name: "Files to send" });
+    await expect.poll(() => chips.locator("li.ready").count()).toBe(2);
+    await page.getByRole("textbox", { name: "Message" }).fill("What do they say?");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("Seen.").waitFor();
+    expect(told).toContain("dot.png");
+    expect(told).toContain("notes.txt");
+    const shown = page.getByRole("list", { name: "Attached files" });
+    await shown.getByRole("img", { name: "dot.png" }).waitFor();
+    await shown.getByText("notes.txt").waitFor();
+    expect(await chips.count()).toBe(0);
   });
 
   it("opens the agent's home from the logo, and starts a conversation from it", async () => {

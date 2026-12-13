@@ -59,6 +59,12 @@ export interface Tool {
   /** Whether it changes anything outside the agent's own memory. */
   readonly writes: boolean;
   /**
+   * A tool for a kind of work only some conversations need (making
+   * documents): offered once the model loads its group with load_tools, so
+   * a conversation that never needs it never spends tokens on it.
+   */
+  readonly group?: string;
+  /**
    * The permission for this call. Default: `ask` for a tool that writes,
    * `free` for one that only reads.
    */
@@ -104,6 +110,13 @@ export function permissionOf(tool: Tool, input: Record<string, unknown>): Permis
   return tool.permission?.(input) ?? { permission: tool.writes ? "ask" : "free" };
 }
 
+const spec = ({ name, description, inputSchema, writes }: Tool): ToolSpec => ({
+  name,
+  description,
+  inputSchema,
+  writes,
+});
+
 /**
  * The agent's tools, as the model's `ToolHost`: it checks each call's
  * arguments and permission, asks the user when the call needs it, keeps
@@ -141,17 +154,79 @@ export class ToolRegistry implements ToolHost {
     return this.#tools.get(name);
   }
 
+  /** What each group of tools is for, said by load_tools. */
+  static readonly GROUPS: Readonly<Record<string, string>> = {
+    documents: "make Word documents and Excel workbooks",
+    memory: "more memory tools",
+  };
+
+  readonly #loaded = new Set<string>();
+
+  /** The tools offered now: those of no group, and of the groups loaded; load_tools while any wait. */
   get tools(): ToolSpec[] {
-    return [...this.#tools.values()].map(({ name, description, inputSchema, writes }) => ({
-      name,
-      description,
-      inputSchema,
-      writes,
-    }));
+    const offered = [...this.#tools.values()].filter(
+      (t) => t.group === undefined || this.#loaded.has(t.group),
+    );
+    const waiting = this.#waiting();
+    return [...offered.map(spec), ...(waiting.length > 0 ? [spec(this.#loadTool(waiting))] : [])];
+  }
+
+  /**
+   * Every tool, groups and all: for a model run by another program, which
+   * reads the list once (an MCP client) and defers what it does not need itself.
+   */
+  get everyTool(): ToolSpec[] {
+    return [...this.#tools.values()].map(spec);
+  }
+
+  /** The groups with tools not offered yet. */
+  #waiting(): string[] {
+    return [
+      ...new Set(
+        [...this.#tools.values()]
+          .map((t) => t.group)
+          .filter((g): g is string => g !== undefined && !this.#loaded.has(g)),
+      ),
+    ];
+  }
+
+  #loadTool(waiting: readonly string[]): Tool {
+    return {
+      name: "load_tools",
+      description: `Loads tools for a kind of work, offered from your next step: ${waiting
+        .map(
+          (g) =>
+            `"${g}" (${ToolRegistry.GROUPS[g] ?? "more tools"}: ${[...this.#tools.values()]
+              .filter((t) => t.group === g)
+              .map((t) => t.name)
+              .join(", ")})`,
+        )
+        .join("; ")}. Load a group only when the task needs it.`,
+      inputSchema: {
+        type: "object",
+        properties: { group: { type: "string", enum: [...waiting] } },
+        required: ["group"],
+        additionalProperties: false,
+      },
+      writes: false,
+      run: (input) => {
+        const group = typeof input.group === "string" ? input.group : "";
+        const names = [...this.#tools.values()].filter((t) => t.group === group).map((t) => t.name);
+        if (names.length === 0) return `There is no group named ${group}.`;
+        this.#loaded.add(group);
+        return `Loaded: ${names.join(", ")}. Call ${names.length === 1 ? "it" : "them"} from your next step.`;
+      },
+    };
   }
 
   async call(call: ToolCall, signal: AbortSignal): Promise<ToolOutcome> {
+    if (call.name === "load_tools" && !this.#tools.has("load_tools")) {
+      const reply = await this.#loadTool(this.#waiting()).run(call.input, { signal });
+      return { content: typeof reply === "string" ? reply : reply.text };
+    }
     const tool = this.#tools.get(call.name);
+    // A tool of a group not loaded yet, called by its name: it is loaded with it.
+    if (tool?.group !== undefined) this.#loaded.add(tool.group);
     if (!tool) return { content: `There is no tool named ${call.name}.`, isError: true };
 
     const problems = validate(call.input, tool.inputSchema);

@@ -45,7 +45,10 @@ export interface ToolOutcome {
 
 /** The agent's side of tool use: what it offers, and running a call. */
 export interface ToolHost {
+  /** The tools offered now (asked again before each request: a group may have been loaded). */
   readonly tools: readonly ToolSpec[];
+  /** Every tool, for a model run by another program that reads the list once. Default: `tools`. */
+  readonly everyTool?: readonly ToolSpec[];
   call(call: ToolCall, signal: AbortSignal): Promise<ToolOutcome>;
 }
 

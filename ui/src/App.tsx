@@ -10,7 +10,9 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { ApiError, get, pairFromAddress, post } from "./api.js";
+import { useRemembered } from "./remembered.js";
+import { Extensions } from "./Extensions.js";
+import { ApiError, get, pairFromAddress, post, upload } from "./api.js";
 import { Memories } from "./Memories.js";
 import { FolderPicker } from "./Folders.js";
 import { Providers } from "./Providers.js";
@@ -61,6 +63,7 @@ const SECTIONS = [
   ["runs", "Runs"],
   ["schedules", "Scheduled"],
   ["providers", "Providers"],
+  ["extensions", "Extensions"],
   ["memory", "Memory"],
 ] as const;
 /** A phone-sized window, where the sidebar is a drawer over the page. */
@@ -244,6 +247,7 @@ const VIEW_ICONS: Record<(typeof SECTIONS)[number][0], IconName> = {
   runs: "runs",
   schedules: "clock",
   providers: "providers",
+  extensions: "puzzle",
   memory: "memory",
 };
 
@@ -289,9 +293,7 @@ function Shell(props: {
     ? "The connection to the agent was lost: reconnecting…"
     : view.approvals.length > 0
       ? "Waiting for your answer."
-      : view.busy
-        ? "The agent is answering…"
-        : "";
+      : "";
 
   const title =
     section === "conversation"
@@ -391,6 +393,11 @@ function Shell(props: {
             />
           </main>
         )}
+        {section === "extensions" && (
+          <main className="page">
+            <Extensions act={act} />
+          </main>
+        )}
         {section === "providers" && (
           <main className="page">
             <Providers act={act} reload={reload} />
@@ -439,7 +446,11 @@ function Shell(props: {
               )}
               {blocks(view.items).map((block) =>
                 block.kind === "item" ? (
-                  <Message key={block.item.key} item={block.item} />
+                  <Message
+                    key={block.item.key}
+                    item={block.item}
+                    conversation={state.conversation.id}
+                  />
                 ) : block.items.length === 1 && block.items[0] ? (
                   <Message key={block.key} item={block.items[0]} />
                 ) : (
@@ -447,6 +458,15 @@ function Shell(props: {
                 ),
               )}
               <End items={view.items} />
+              {view.busy && !writing(view.items) && view.approvals.length === 0 && (
+                <li className="working" aria-label="The agent is working">
+                  <span className="dots" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                </li>
+              )}
             </ol>
           </main>
         )}
@@ -480,7 +500,9 @@ function Shell(props: {
               state={state}
               act={act}
               reload={reload}
-              send={(text) => act(() => post("/api/chat", { text }))}
+              send={(text, files) =>
+                act(() => post("/api/chat", files.length > 0 ? { text, files } : { text }))
+              }
               orchestrate={(text) => {
                 setOrchestrate({ text, at: Date.now() });
                 setSection("runs");
@@ -536,7 +558,9 @@ function Sidebar(props: {
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projectForm, setProjectForm] = useState(false);
   const [newChatTarget, setNewChatTarget] = useState<string | null | undefined>();
-  const [deleteTarget, setDeleteTarget] = useState<Conversation | undefined>();
+  const [deleteTarget, setDeleteTarget] = useState<
+    (Conversation & { where: string | null }) | undefined
+  >();
   const [removeTarget, setRemoveTarget] = useState<Project | undefined>();
   const [removeChats, setRemoveChats] = useState(false);
   const [foldersTarget, setFoldersTarget] = useState<Project | undefined>();
@@ -666,20 +690,16 @@ function Sidebar(props: {
                     newChat(where);
                   },
                 },
-                ...(open || where !== here
-                  ? []
-                  : [
-                      {
-                        label: "Delete conversation",
-                        run: () => {
-                          setDeleteTarget(c);
-                        },
-                      },
-                    ]),
+                {
+                  label: "Delete conversation",
+                  run: () => {
+                    setDeleteTarget({ ...c, where });
+                  },
+                },
               ]);
             }}
           >
-            {c.title || "New conversation"}
+            {c.title || "Untitled conversation"}
           </button>
         </li>
       );
@@ -1090,15 +1110,26 @@ function Sidebar(props: {
       {deleteTarget && (
         <ConfirmDialog
           title="Delete conversation?"
-          detail={`${deleteTarget.title || "This conversation"} will be removed from this project.`}
+          detail={`${deleteTarget.title || "This conversation"} is deleted for good, with what it said${
+            deleteTarget.id === current && deleteTarget.where === here
+              ? "; a new conversation opens in its place"
+              : ""
+          }. What the agent learned in its memory stays.`}
           onClose={() => {
             setDeleteTarget(undefined);
           }}
           onConfirm={() => {
             void act(async () => {
-              await post(`/api/sessions/${encodeURIComponent(deleteTarget.id)}/delete`);
+              const where = deleteTarget.where;
+              await post(
+                `/api/sessions/${encodeURIComponent(deleteTarget.id)}/delete`,
+                where === here ? {} : { project: where ?? "" },
+              );
               setConversations((list) => list.filter((item) => item.id !== deleteTarget.id));
               setDeleteTarget(undefined);
+              if (where !== here) readOthers(where ?? "");
+              // The open one gone: the page shows the new, empty one.
+              await reload();
             });
           }}
         />
@@ -1546,12 +1577,18 @@ function ConfirmDialog(props: {
   children?: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
   return (
-    <dialog ref={dialog} className="project-dialog" onClose={props.onClose}>
-      <h2>{props.title}</h2>
+    <dialog
+      ref={dialog}
+      className="project-dialog"
+      aria-labelledby={heading}
+      onClose={props.onClose}
+    >
+      <h2 id={heading}>{props.title}</h2>
       <p>{props.detail}</p>
       {props.children}
       <div className="buttons">
@@ -1651,6 +1688,7 @@ function SidePanel(props: {
           <p className="muted">This project is not a Git repository.</p>
         )}
       </section>
+      <StoragePlaces conversation={state.conversation.id} act={act} />
       <section aria-labelledby="context-heading">
         <h2 id="context-heading" className="row">
           Context
@@ -1786,6 +1824,161 @@ function ToolGroup(props: { items: readonly Item[] }) {
  * send a message at once) is shown a little at a time, faster the more is
  * waiting, so it reads as it comes; a reply read from the record is whole.
  */
+const sizeOf = (bytes: number) =>
+  bytes >= 1024 * 1024
+    ? `${(bytes / 1024 / 1024).toFixed(1)} MB`
+    : `${String(Math.max(1, Math.round(bytes / 1024)))} KB`;
+
+interface Pending {
+  readonly key: string;
+  /** The conversation the server kept it for (known once it is sent). */
+  readonly conversation?: string;
+  readonly name: string;
+  readonly size: number;
+  readonly state: "sending" | "ready" | "failed";
+  readonly preview?: string;
+  readonly problem?: string;
+}
+
+/**
+ * Files for the next message: each is sent to the server as soon as it is
+ * chosen (dropped, pasted or picked), so the message goes at once.
+ */
+function useAttachments(conversation: string) {
+  const [files, setFiles] = useState<readonly Pending[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const clear = useCallback(() => {
+    setFiles((list) => {
+      for (const f of list) if (f.preview) URL.revokeObjectURL(f.preview);
+      return [];
+    });
+  }, []);
+  // Another conversation: what was kept for the one before is not sent with this one.
+  // (The page may learn the open conversation's id after a file was sent for it.)
+  useEffect(() => {
+    setFiles((list) =>
+      list.filter((f) => f.conversation === undefined || f.conversation === conversation),
+    );
+  }, [conversation]);
+  const add = (chosen: FileList | readonly File[]) => {
+    for (const file of [...chosen].slice(0, 10)) {
+      const key = `${file.name}:${String(file.size)}:${String(Math.random())}`;
+      const preview = /^image\//.test(file.type) ? URL.createObjectURL(file) : undefined;
+      setFiles((list) => [
+        ...list,
+        {
+          key,
+          name: file.name || "pasted.png",
+          size: file.size,
+          state: "sending",
+          ...(preview ? { preview } : {}),
+        },
+      ]);
+      void upload<{ file: { name: string }; conversation: string }>(
+        "/api/attachments",
+        file,
+        file.name || `pasted-${String(Date.now())}.png`,
+      ).then(
+        (sent) => {
+          setFiles((list) =>
+            list.map((f) =>
+              f.key === key
+                ? { ...f, name: sent.file.name, conversation: sent.conversation, state: "ready" }
+                : f,
+            ),
+          );
+        },
+        (error: unknown) => {
+          setFiles((list) =>
+            list.map((f) =>
+              f.key === key
+                ? {
+                    ...f,
+                    state: "failed",
+                    problem: error instanceof Error ? error.message : String(error),
+                  }
+                : f,
+            ),
+          );
+        },
+      );
+    }
+  };
+  const remove = (key: string) => {
+    setFiles((list) => {
+      const gone = list.find((f) => f.key === key);
+      if (gone?.preview) URL.revokeObjectURL(gone.preview);
+      return list.filter((f) => f.key !== key);
+    });
+  };
+  return { files, add, remove, clear, dragging, setDragging, picker };
+}
+
+interface Place {
+  readonly id: string;
+  readonly label: string;
+  readonly path: string;
+  readonly note: string;
+  readonly exists: boolean;
+}
+
+/** Where the agent keeps what it makes: its folders, each opened in the file manager. */
+function StoragePlaces(props: {
+  conversation: string;
+  act: (run: () => Promise<unknown>) => Promise<void>;
+}) {
+  const [places, setPlaces] = useRemembered<readonly Place[]>("storage.places");
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    void get<{ places: Place[] }>("/api/storage").then(
+      (read) => {
+        setPlaces(read.places);
+      },
+      () => undefined,
+    );
+  }, [open, props.conversation, setPlaces]);
+  return (
+    <section aria-labelledby="storage-heading">
+      <details
+        className="storage"
+        onToggle={(e) => {
+          setOpen(e.currentTarget.open);
+        }}
+      >
+        <summary>
+          <h2 id="storage-heading">Files</h2>
+        </summary>
+        <ul className="places">
+          {(places ?? []).map((p) => (
+            <li key={p.id} title={p.path}>
+              <button
+                type="button"
+                className="side-item"
+                disabled={!p.exists}
+                onClick={() => {
+                  void props.act(() => post("/api/storage/open", { id: p.id }));
+                }}
+              >
+                <Icon name="folder" /> {p.label}
+              </button>
+              <span className="muted path">{p.exists ? p.path : "Nothing kept yet"}</span>
+              <span className="muted note">{p.note}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </section>
+  );
+}
+
+/** Whether the agent's reply is being written now (its caret shows it is working). */
+function writing(items: readonly Item[]): boolean {
+  const last = items.at(-1);
+  return last?.kind === "assistant" && last.streaming;
+}
+
 function Reply(props: { text: string; streaming: boolean }) {
   const full = props.text.trimStart(); // A reply after a tool call often starts with blank lines.
   const [shown, setShown] = useState(props.streaming ? 0 : full.length);
@@ -1794,8 +1987,10 @@ function Reply(props: { text: string; streaming: boolean }) {
   useEffect(() => {
     if (reduced || shown >= full.length) return;
     const frame = requestAnimationFrame(() => {
-      // About a second for what is waiting, at least a few characters a frame.
-      setShown((at) => Math.min(full.length, at + Math.max(4, Math.ceil((full.length - at) / 40))));
+      // Close behind the model: what is waiting shows in about eight frames
+      // (~130 ms), never slower than a fast typist; a chunk that came whole
+      // (some agents send a message at once) still reads as it is written.
+      setShown((at) => Math.min(full.length, at + Math.max(12, Math.ceil((full.length - at) / 8))));
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -1812,12 +2007,35 @@ function Reply(props: { text: string; streaming: boolean }) {
   );
 }
 
-function Message({ item }: { item: Item }) {
+function Message({ item, conversation }: { item: Item; conversation?: string }) {
   switch (item.kind) {
     case "user":
       return (
         <li className="message user">
           <span className="who">You</span>
+          {item.files && item.files.length > 0 && (
+            <ul className="message-files" aria-label="Attached files">
+              {item.files.map((f) => {
+                const url = conversation
+                  ? `/api/attachments/${encodeURIComponent(conversation)}/${encodeURIComponent(f.name)}`
+                  : undefined;
+                return (
+                  <li key={f.name}>
+                    {url && /^image\/(png|jpeg|gif|webp)$/.test(f.type) ? (
+                      <a href={url} target="_blank" rel="noreferrer" title={f.name}>
+                        <img src={url} alt={f.name} loading="lazy" />
+                      </a>
+                    ) : (
+                      <a href={url} title={f.name} className="file-chip">
+                        <Icon name="changes" /> {f.name}
+                        <span className="muted"> {sizeOf(f.size)}</span>
+                      </a>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           <p>{item.text}</p>
         </li>
       );
@@ -1991,13 +2209,14 @@ function Composer(props: {
   state: ServerState;
   act: (run: () => Promise<unknown>) => Promise<void>;
   reload: () => Promise<void>;
-  send: (text: string) => Promise<void>;
+  send: (text: string, files: readonly string[]) => Promise<void>;
   /** Orchestrator mode: the message becomes a run's request, planned for approval. */
   orchestrate: (text: string) => void;
   stop: () => void;
 }) {
   const { inputRef, busy, state, act, reload, send, stop } = props;
   const [text, setText] = useState("");
+  const attach = useAttachments(state.conversation.id);
   const [target, setTarget] = useState<"chat" | "orchestrator">(() =>
     sessionStorage.getItem("composer-target") === "orchestrator" ? "orchestrator" : "chat",
   );
@@ -2027,15 +2246,19 @@ function Composer(props: {
 
   const submit = () => {
     const message = text.trim();
-    if (message === "") return;
+    const ready = attach.files.filter((f) => f.state === "ready").map((f) => f.name);
+    if (message === "" && ready.length === 0) return;
+    if (attach.files.some((f) => f.state === "sending")) return;
     if (target === "orchestrator") {
+      if (message === "") return;
       setText("");
       props.orchestrate(message);
       return;
     }
     if (busy) return;
     setText("");
-    void send(message);
+    attach.clear();
+    void send(message, ready);
   };
   const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -2080,13 +2303,84 @@ function Composer(props: {
           Orchestrator
         </button>
       </div>
+      {attach.files.length > 0 && (
+        <ul className="attached" aria-label="Files to send">
+          {attach.files.map((f) => (
+            <li key={f.key} className={f.state}>
+              {f.preview ? <img src={f.preview} alt="" /> : <Icon name="changes" />}
+              <span className="name" title={f.problem ?? f.name}>
+                {f.name}
+              </span>
+              <span className="muted">
+                {f.state === "sending"
+                  ? "sending…"
+                  : f.state === "failed"
+                    ? f.problem
+                    : sizeOf(f.size)}
+              </span>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={`Remove ${f.name}`}
+                onClick={() => {
+                  attach.remove(f.key);
+                }}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <form
-        className="composer"
+        className={`composer${attach.dragging ? " dropping" : ""}`}
         onSubmit={(e) => {
           e.preventDefault();
           submit();
         }}
+        onDragOver={(e) => {
+          if (target === "chat" && e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            attach.setDragging(true);
+          }
+        }}
+        onDragLeave={() => {
+          attach.setDragging(false);
+        }}
+        onDrop={(e) => {
+          attach.setDragging(false);
+          if (target !== "chat" || e.dataTransfer.files.length === 0) return;
+          e.preventDefault();
+          attach.add(e.dataTransfer.files);
+        }}
       >
+        {target === "chat" && (
+          <>
+            <input
+              ref={attach.picker}
+              type="file"
+              multiple
+              hidden
+              aria-label="Files to attach"
+              onChange={(e) => {
+                if (e.target.files) attach.add(e.target.files);
+                e.target.value = "";
+              }}
+            />
+            <button
+              type="button"
+              className="round"
+              aria-label="Attach files"
+              title="Attach documents, images or data (or drop them here, or paste an image)"
+              disabled={busy}
+              onClick={() => {
+                attach.picker.current?.click();
+              }}
+            >
+              <Icon name="clip" />
+            </button>
+          </>
+        )}
         <label htmlFor="message" className="hidden">
           Message
         </label>
@@ -2106,6 +2400,14 @@ function Composer(props: {
             setText(e.target.value);
           }}
           onKeyDown={keys}
+          onPaste={(e) => {
+            // A screenshot pasted is attached, as chat apps do.
+            const pasted = [...e.clipboardData.files];
+            if (target === "chat" && pasted.length > 0) {
+              e.preventDefault();
+              attach.add(pasted);
+            }
+          }}
         />
         {busy && target === "chat" ? (
           <button type="button" className="round" aria-label="Stop" onClick={stop}>
@@ -2116,7 +2418,10 @@ function Composer(props: {
             type="submit"
             className="round primary"
             aria-label={target === "orchestrator" ? "Plan it" : "Send"}
-            disabled={text.trim() === ""}
+            disabled={
+              (text.trim() === "" && !attach.files.some((f) => f.state === "ready")) ||
+              attach.files.some((f) => f.state === "sending")
+            }
           >
             <Icon name="send" />
           </button>

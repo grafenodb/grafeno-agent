@@ -1,11 +1,12 @@
 import { currentTimeTool } from "../agent/builtin-tools.js";
 import type { Tool } from "../agent/tools.js";
-import { defaultShell, runCommandTool } from "./command.js";
+import { defaultShell, runCommandTool, shellNote } from "./command.js";
 import { fileTools } from "./files.js";
 import { manageTools } from "./manage.js";
 import { ProcessManager, processTools } from "./processes.js";
 import { environmentInfoTool } from "./system.js";
 import { readDocumentTool } from "./documents.js";
+import { createDocumentTool } from "./create-documents.js";
 import { SEARCH_SECRET_ENV, searchSettings, webSearchTool, type SearchSettings } from "./search.js";
 import { localHttpTool, webFetchTool } from "./web.js";
 import type { Workspace } from "./workspace.js";
@@ -43,6 +44,7 @@ export function projectTools(workspace: Workspace, options: ProjectToolsOptions 
     environmentInfoTool(workspace, { shell }),
     ...fileTools(workspace),
     readDocumentTool(workspace),
+    createDocumentTool(workspace),
     ...manageTools(workspace),
     runCommandTool(workspace, { shell, ...hiddenEnv }),
     ...(options.background === false
@@ -56,8 +58,11 @@ export function projectTools(workspace: Workspace, options: ProjectToolsOptions 
 }
 
 /** What the system prompt says about the tools. */
-export function toolsPrompt(workspace: Workspace): string {
+export function toolsPrompt(
+  workspace: Workspace,
+  shell: readonly string[] = defaultShell(),
+): string {
   return `## Your tools
 
-Your file and command tools work in the project folder ${workspace.root}; paths are relative to it.${workspace.folders.length > 0 ? ` The project also has these folders, named by their whole path: ${workspace.folders.join(", ")}.` : ""} (The folder the model program itself runs in is a private temporary one: ignore it.) Files of secrets (.env, keys, credentials) are never read or written. Writing, editing, moving or deleting a file, running a command that changes anything, starting a background process and fetching a web page all ask the user first; say briefly why before you do them. environment_info says what is installed; start_process runs a dev server or a watcher in the background, and local_http checks what it answers. read_document reads PDF, Word, Excel and PowerPoint files (and OpenDocument ones); read_file also shows you images (PNG, JPEG, GIF, WebP). web_search finds pages, web_fetch reads one (web pages and PDFs). Commands may run in Grafeno Sandbox: each result says what isolated it; in a sandbox, a command reads only the system, its programs and the project, writes only the project, and has no network unless it installs or fetches.`;
+Your file and command tools work in the project folder ${workspace.root}; paths are relative to it.${workspace.folders.length > 0 ? ` The project also has these folders, named by their whole path: ${workspace.folders.join(", ")}.` : ""} (The folder the model program itself runs in is a private temporary one: ignore it.) Files of secrets (.env, keys, credentials) are never read or written. Writing, editing, moving or deleting a file, running a command that changes anything, starting a background process and fetching a web page all ask the user first; say briefly why before you do them. environment_info says what is installed; start_process runs a dev server or a watcher in the background, and local_http checks what it answers. read_document reads PDF, Word, Excel and PowerPoint files (and OpenDocument ones); read_file also shows you images (PNG, JPEG, GIF, WebP). To make a file, write_file writes text (Markdown, HTML, CSV, JSON, an SVG image); load_tools loads create_document for Word and Excel files when a task needs one. ${shellNote(shell)} web_search finds pages, web_fetch reads one (web pages and PDFs). Commands may run in Grafeno Sandbox: each result says what isolated it; in a sandbox, a command reads only the system, its programs and the project, writes only the project, and has no network unless it installs or fetches.`;
 }

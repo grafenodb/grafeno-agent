@@ -157,8 +157,9 @@ class ClaudeAgentConversation implements Conversation {
   ) {}
 
   async start(): Promise<void> {
-    this.#tools = await serveTools(this.conversation.tools.tools, (name, input) =>
-      this.#runTool(name, input),
+    this.#tools = await serveTools(
+      this.conversation.tools.everyTool ?? this.conversation.tools.tools,
+      (name, input) => this.#runTool(name, input),
     );
     // Its own folder: the SDK's configuration and sessions, and its working folder.
     this.#dir = await mkdtemp(join(tmpdir(), "grafeno-agent-claude-api-"));

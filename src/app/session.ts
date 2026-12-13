@@ -1,3 +1,12 @@
+import { basename, dirname } from "node:path";
+import {
+  attachmentNote,
+  dropAttachments,
+  MAX_ATTACHMENT_BYTES,
+  saveAttachment,
+  type Attachment,
+} from "../attachments.js";
+import { readFileSync, statSync } from "node:fs";
 import { recordUsage, type UsageSource } from "../usage-ledger.js";
 import {
   sandboxManager,
@@ -127,6 +136,8 @@ export interface SendOptions {
   readonly onMemory?: (recall: Recall) => void;
   /** Told when the conversation was renewed before this message, and why. */
   readonly onRenewal?: (notice: string) => void;
+  /** Files attached to the message: the model is told where they are, and may open them. */
+  readonly files?: readonly Attachment[];
 }
 
 /**
@@ -386,7 +397,17 @@ export class AgentSession {
     await this.#renewIfDue(options);
     const agent = this.#ensureAgent();
     this.#onMemory = options.onMemory;
-    this.store.add(this.#record, { kind: "user", text });
+    const files = options.files ?? [];
+    this.store.add(this.#record, {
+      kind: "user",
+      text,
+      ...(files.length > 0
+        ? { files: files.map((f) => ({ name: f.name, type: f.type, size: f.size })) }
+        : {}),
+    });
+    // The agent may read what was attached (and only that, outside the project).
+    for (const file of files) this.workspace.allow(dirname(file.path));
+    const message = `${text}${attachmentNote(files)}`;
     const carried = this.#carry;
     this.#carry = undefined;
     const calls = new Map<string, ToolCall>();
@@ -395,7 +416,7 @@ export class AgentSession {
     let unsaved = "";
     let saved = "";
     try {
-      const turn = await agent.turn(carried === undefined ? text : `${carried}\n\n${text}`, {
+      const turn = await agent.turn(carried === undefined ? message : `${carried}\n\n${message}`, {
         ...(options.signal ? { signal: options.signal } : {}),
         onEvent: (event) => {
           if (event.type === "text") unsaved += event.text;
@@ -538,7 +559,19 @@ export class AgentSession {
 
   /** The project's kept conversations, the latest first. */
   conversations(): SessionSummary[] {
-    return this.store.list(this.memory.project.name);
+    const kept = this.store.list(this.memory.project.name);
+    // The one open now is listed even before its first message (it is written
+    // to disk only then): "Untitled conversation", until that message names it.
+    if (this.#record.entries.length > 0 || kept.some((c) => c.id === this.#record.id)) return kept;
+    return [
+      {
+        id: this.#record.id,
+        title: "Untitled conversation",
+        updated: this.#record.started,
+        messages: 0,
+      },
+      ...kept,
+    ];
   }
 
   /** Takes up a kept conversation: the model gets it with the next message. */
@@ -548,7 +581,30 @@ export class AgentSession {
    */
   deleteConversation(id: string): boolean {
     if (id === this.#record.id) return false;
+    // Its attached files go with it, whether or not it was ever saved.
+    dropAttachments(id);
     return this.store.remove(this.memory.project.name, id);
+  }
+
+  /**
+   * Deletes the conversation open now: a new, empty one takes its place
+   * first, so nothing of the deleted one stays on screen or in the model.
+   */
+  async deleteOpenConversation(): Promise<string> {
+    const gone = this.#record.id;
+    await this.newConversation();
+    this.deleteConversation(gone);
+    return gone;
+  }
+
+  /** Keeps a file of this computer for the next message, among this conversation's files. */
+  attach(path: string): Attachment {
+    const info = statSync(path);
+    if (!info.isFile()) throw new Error(`${path} is not a file.`);
+    if (info.size > MAX_ATTACHMENT_BYTES) {
+      throw new Error(`Files up to ${String(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB.`);
+    }
+    return saveAttachment(this.#record.id, basename(path), readFileSync(path));
   }
 
   async resume(id: string): Promise<SavedSession | undefined> {

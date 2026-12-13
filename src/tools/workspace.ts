@@ -48,9 +48,17 @@ export class Workspace {
   readonly root: string;
   /** The project's other folders: named by their absolute path, with the same rules. */
   get folders(): readonly string[] {
-    return this.#folders;
+    return [...this.#folders, ...this.#extra.filter((f) => !this.#folders.includes(f))];
   }
   #folders: readonly string[] = [];
+  /** Folders open for this session only, such as the files attached to its messages. */
+  #extra: readonly string[] = [];
+
+  /** Opens one more folder for this session (not the project's list). */
+  allow(folder: string): void {
+    const path = resolve(folder);
+    if (path !== this.root && !this.#extra.includes(path)) this.#extra = [...this.#extra, path];
+  }
 
   constructor(root: string, folders: readonly string[] = []) {
     this.root = resolve(root);

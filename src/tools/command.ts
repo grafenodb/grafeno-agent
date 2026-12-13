@@ -97,6 +97,38 @@ function clip(text: string, max: number): string {
   return `${text.slice(0, half)}\n... (${String(text.length - max)} characters left out) ...\n${text.slice(-half)}`;
 }
 
+/**
+ * The system and the shell's syntax, in a sentence for the model: on
+ * Windows the shell may be Git's bash or cmd, never PowerShell unless set,
+ * and a model guessing from the system alone writes the wrong commands.
+ */
+export function shellNote(
+  shell: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const program = (shell[0] ?? "").replace(/\\/g, "/").split("/").pop()?.toLowerCase() ?? "";
+  const system =
+    platform === "win32"
+      ? "Windows"
+      : platform === "darwin"
+        ? "macOS"
+        : platform === "linux"
+          ? "Linux"
+          : platform;
+  if (/^(bash|sh|zsh|dash)(\.exe)?$/.test(program)) {
+    return platform === "win32"
+      ? `The system is Windows; commands run in bash (Git for Windows): write POSIX shell syntax (ls, cat, grep, &&), paths with forward slashes (C:/… or /c/…). For a Windows-only program, call it by name (powershell -NoProfile -Command "…" for PowerShell).`
+      : `The system is ${system}; commands run in ${program === "sh" ? "POSIX sh" : program}: write POSIX shell syntax.`;
+  }
+  if (program === "cmd.exe" || program === "cmd") {
+    return `The system is Windows; commands run in cmd.exe: write cmd syntax (dir, type, set, copy, &&), not bash or PowerShell; for PowerShell, run powershell -NoProfile -Command "…".`;
+  }
+  if (/^(pwsh|powershell)(\.exe)?$/.test(program)) {
+    return `The system is ${system}; commands run in PowerShell: write PowerShell syntax (Get-ChildItem, Get-Content, ;).`;
+  }
+  return `The system is ${system}; commands run in ${shell.join(" ")}.`;
+}
+
 export function runCommandTool(workspace: Workspace, options: CommandToolOptions): Tool {
   const [shell, ...shellArgs] = options.shell;
   const maxOutput = options.maxOutput ?? 30_000;
@@ -105,7 +137,7 @@ export function runCommandTool(workspace: Workspace, options: CommandToolOptions
 
   return {
     name: "run_command",
-    description: `Runs a shell command (${shell}) in the project folder, or a folder inside it, and returns its exit code and output. Commands that only read (git status, git diff, git log, ls...) run at once; any other is shown to the user, who decides. Use the options that answer questions by themselves (-y, --yes, --non-interactive); when the user watches, they see the output as it comes and may answer a question the command asks. Some are never allowed (privileges, deleting everything, forced pushes, secrets).`,
+    description: `Runs a shell command (${shell}) in the project folder, or a folder inside it, and returns its exit code and output. ${shellNote(options.shell)} Commands that only read (git status, git diff, git log, ls...) run at once; any other is shown to the user, who decides. Use the options that answer questions by themselves (-y, --yes, --non-interactive); when the user watches, they see the output as it comes and may answer a question the command asks. Some are never allowed (privileges, deleting everything, forced pushes, secrets).`,
     inputSchema: {
       type: "object",
       properties: {

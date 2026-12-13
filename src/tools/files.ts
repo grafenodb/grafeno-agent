@@ -46,7 +46,7 @@ function num(value: unknown, fallback: number): number {
 }
 
 /** The permission of a call by the path it names: `never` outside the project or on secrets. */
-function pathPermission(
+export function pathPermission(
   workspace: Workspace,
   path: string,
   otherwise: PermissionDecision,

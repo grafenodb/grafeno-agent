@@ -11,6 +11,12 @@ export interface Entry {
   readonly at: string;
   /** For a tool: whether it failed. */
   readonly failed?: boolean;
+  /** For a message: the files attached to it (their names and kinds; kept apart). */
+  readonly files?: readonly {
+    readonly name: string;
+    readonly type: string;
+    readonly size: number;
+  }[];
 }
 
 /** A conversation kept on disk, so that `/resume` can take it up again. */
@@ -52,7 +58,7 @@ export function sessionsDir(env: Record<string, string | undefined> = process.en
 }
 
 /** A project's name as a folder name. */
-function folderOf(project: string): string {
+export function folderOf(project: string): string {
   const safe = project.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);
   return safe === "" ? "_" : safe;
 }

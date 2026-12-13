@@ -5,6 +5,11 @@ import { runDueCommand, systemScheduler } from "../app/schedule-system.js";
 import type { StdinWriter } from "../agent/tools.js";
 import { screenText } from "../tools/terminal.js";
 import { Box, measureElement, Text, useApp, useStdin, useWindowSize, type DOMElement } from "ink";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import type { Attachment } from "../attachments.js";
+import { storagePlaces } from "../app/storage-places.js";
+import { realExtensions } from "../app/extensions.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { readEnvironment, type Environment } from "../app/environment.js";
 import type { AppServices } from "../app/services.js";
@@ -435,6 +440,8 @@ function AppBody({
   const [models, setModels] = useState<readonly ModelOption[]>([]);
   const [environment, setEnvironment] = useState<Environment>({});
   const [recall, setRecall] = useState<Recall | undefined>(undefined);
+  /** Files for the next message (/attach): kept among the conversation's files, sent with it. */
+  const attached = useRef<Attachment[]>([]);
   // Which panels show and how wide (kept in the settings), and the conversation maximized for now.
   const [prefs, setPrefs] = useState<LayoutPrefs>(() =>
     parseLayoutPrefs(process.env.AGENT_TUI_LAYOUT),
@@ -815,7 +822,15 @@ function AppBody({
   /** Runs a turn and shows it as it comes. */
   const runTurn = useCallback(
     async (active: AgentSession, text: string, shown: string | undefined, label = "Thinking") => {
-      if (shown !== undefined) push({ kind: "user", text: shown });
+      // Files attached with /attach go with the person's next message (not a checkpoint).
+      const files = shown !== undefined ? attached.current : [];
+      if (shown !== undefined) attached.current = [];
+      if (shown !== undefined) {
+        push({
+          kind: "user",
+          text: files.length > 0 ? `${shown}\n📎 ${files.map((f) => f.name).join(", ")}` : shown,
+        });
+      }
       const controller = new AbortController();
       abort.current = controller;
       setBusy(label);
@@ -871,6 +886,7 @@ function AppBody({
         const answering = active.provider.id;
         const turn = await active.send(text, {
           signal: controller.signal,
+          ...(files.length > 0 ? { files } : {}),
           onRenewal: (text) => {
             notice(text, "info");
           },
@@ -1398,6 +1414,63 @@ function AppBody({
             "success",
           );
           break;
+        case "attach": {
+          const path = command.args.trim().replace(/^["']|["']$/g, "");
+          if (path === "" || path === "list") {
+            const names = attached.current.map((f) => f.name);
+            notice(
+              names.length > 0
+                ? `For your next message: ${names.join(", ")}. /attach clear drops them.`
+                : "Attach a file of this computer: /attach <path> (a document, an image, data). It goes with your next message.",
+            );
+            break;
+          }
+          if (path === "clear") {
+            attached.current = [];
+            notice("No files for the next message.");
+            break;
+          }
+          try {
+            const file = active.attach(resolve(active.workspace.root, path));
+            attached.current = [...attached.current, file];
+            notice(
+              `Attached ${file.name} (${file.type}). It goes with your next message; the agent opens it only if it needs to.`,
+              "success",
+            );
+          } catch (error) {
+            notice(
+              `Not attached: ${error instanceof Error ? error.message : String(error)}`,
+              "error",
+            );
+          }
+          break;
+        }
+        case "delete": {
+          if (command.args.trim() !== "yes") {
+            notice(
+              `Delete this conversation for good, with its attached files? /delete yes does it; a new conversation takes its place. What the agent learned in its memory stays.`,
+              "warning",
+            );
+            break;
+          }
+          await active.deleteOpenConversation();
+          attached.current = [];
+          setItems([]);
+          notice("Deleted. This is a new conversation.", "success");
+          break;
+        }
+        case "files": {
+          const places = storagePlaces(active.memory.project.name, active.conversation.id);
+          push({
+            kind: "block",
+            title: "Where the agent keeps its files",
+            lines: places.flatMap((p) => [
+              `  ${p.label.padEnd(26)} ${existsSync(p.path) ? p.path : "(nothing kept yet)"}`,
+              `  ${" ".repeat(26)} ${p.note}`,
+            ]),
+          });
+          break;
+        }
         case "resume": {
           const list = active.conversations().filter((c) => c.id !== active.conversation.id);
           if (list.length === 0) {
@@ -1637,6 +1710,22 @@ function AppBody({
           break;
         }
         case "mcp": {
+          if (command.args.trim() !== "") {
+            // The command line's own command, here: /mcp add …, /mcp remove …
+            const args = command.args.trim().split(/\s+/);
+            setBusy("Working");
+            const ran = await realExtensions()
+              .run("mcp", args, active.workspace.root)
+              .finally(() => {
+                setBusy(undefined);
+              });
+            push({
+              kind: "block",
+              title: `mcp ${args.join(" ")}`,
+              lines: ran.lines.length > 0 ? ran.lines : ["Done."],
+            });
+            break;
+          }
           const servers = active.extensions?.mcp ?? [];
           const grafeno = active.grafenoMcp;
           push({
@@ -1660,6 +1749,22 @@ function AppBody({
           break;
         }
         case "plugins": {
+          if (command.args.trim() !== "") {
+            // The command line's own command, here: /plugins add …, /plugins remove …
+            const args = command.args.trim().split(/\s+/);
+            setBusy("Working");
+            const ran = await realExtensions()
+              .run("plugins", args, active.workspace.root)
+              .finally(() => {
+                setBusy(undefined);
+              });
+            push({
+              kind: "block",
+              title: `plugins ${args.join(" ")}`,
+              lines: ran.lines.length > 0 ? ran.lines : ["Done."],
+            });
+            break;
+          }
           const plugins = active.extensions?.plugins ?? [];
           push({
             kind: "block",
@@ -1681,6 +1786,22 @@ function AppBody({
           break;
         }
         case "skills": {
+          if (command.args.trim() !== "") {
+            // The command line's own command, here: /skills add …, /skills remove …
+            const args = command.args.trim().split(/\s+/);
+            setBusy("Working");
+            const ran = await realExtensions()
+              .run("skills", args, session?.workspace.root ?? process.cwd())
+              .finally(() => {
+                setBusy(undefined);
+              });
+            push({
+              kind: "block",
+              title: `skills ${args.join(" ")}`,
+              lines: ran.lines.length > 0 ? ran.lines : ["Done."],
+            });
+            break;
+          }
           const root = session?.workspace.root ?? process.cwd();
           push({
             kind: "block",

@@ -151,8 +151,9 @@ class AcpConversation implements Conversation {
   ) {}
 
   async start(): Promise<void> {
-    this.#tools = await serveTools(this.conversation.tools.tools, (name, input) =>
-      this.#runTool(name, input),
+    this.#tools = await serveTools(
+      this.conversation.tools.everyTool ?? this.conversation.tools.tools,
+      (name, input) => this.#runTool(name, input),
     );
     // A private, empty working folder: nothing of the user's for the CLI's own tools.
     this.#dir = await mkdtemp(join(tmpdir(), "grafeno-agent-acp-"));

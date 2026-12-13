@@ -105,11 +105,18 @@ function runProvider(): Provider {
 /** A request from this server's own page, with the paired cookie. */
 function call(
   path: string,
-  options: { method?: string; body?: unknown; cookie?: string; origin?: string } = {},
+  options: {
+    method?: string;
+    body?: unknown;
+    cookie?: string;
+    origin?: string;
+    /** Sent as it is (a file's bytes), not as JSON. */
+    raw?: Buffer;
+  } = {},
 ): Promise<Answer> {
   const port = server.port;
   const host = `127.0.0.1:${String(port)}`;
-  const method = options.method ?? (options.body === undefined ? "GET" : "POST");
+  const method = options.method ?? (options.body === undefined && !options.raw ? "GET" : "POST");
   return new Promise((resolve, reject) => {
     const req = request(
       {
@@ -119,7 +126,9 @@ function call(
         method,
         headers: {
           Host: host,
-          ...(method === "GET" ? {} : { Origin: options.origin ?? `http://${host}` }),
+          ...(method === "GET" || method === "HEAD"
+            ? {}
+            : { Origin: options.origin ?? `http://${host}` }),
           ...((options.cookie ?? cookie) ? { Cookie: options.cookie ?? cookie } : {}),
           "Content-Type": "application/json",
         },
@@ -137,7 +146,8 @@ function call(
       },
     );
     req.on("error", reject);
-    if (method !== "GET") req.write(JSON.stringify(options.body ?? {}));
+    if (method !== "GET" && method !== "HEAD")
+      req.write(options.raw ?? JSON.stringify(options.body ?? {}));
     req.end();
   });
 }
@@ -212,8 +222,13 @@ async function until<T>(find: () => T | undefined, what: string, ms = 20_000): P
 const event = (type: string, match: (data: Record<string, unknown>) => boolean = () => true) =>
   until(() => events.find((e) => e.type === type && match(e.data)), type);
 
+let dataBefore: string | undefined;
+
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "ga-web-api-"));
+  // Attached files are kept in the data folder: here, the test's own.
+  dataBefore = process.env.GRAFENO_AGENT_DATA;
+  process.env.GRAFENO_AGENT_DATA = join(dir, "data");
   dropped = [];
   repo = join(dir, "project");
   mkdirSync(repo);
@@ -353,6 +368,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  if (dataBefore === undefined) delete process.env.GRAFENO_AGENT_DATA;
+  else process.env.GRAFENO_AGENT_DATA = dataBefore;
   stopEvents();
   await api.close();
   await server.close();
@@ -598,6 +615,90 @@ describe("the web API", { timeout: 60_000 }, () => {
     });
     expect((await call("/api/sessions/nope/resume", { body: {} })).status).toBe(404);
     expect((await call("/api/model", { body: { effort: "extreme" } })).status).toBe(400);
+  });
+
+  it("shows a new conversation at once, titled by its first message", async () => {
+    await call("/api/sessions/new", { body: {} });
+    const open = ((await call("/api/state")).body.conversation as { id: string }).id;
+    const listed = (await call("/api/sessions")).body.sessions as { id: string; title: string }[];
+    expect(listed[0]).toMatchObject({ id: open, title: "Untitled conversation" });
+    await call("/api/chat", { body: { text: "Plan the release notes" } });
+    await event("turn_ended");
+    const after = (await call("/api/sessions")).body.sessions as { id: string; title: string }[];
+    expect(after.filter((s) => s.id === open)).toEqual([
+      expect.objectContaining({ title: "Plan the release notes" }),
+    ]);
+  });
+
+  it("deletes the open conversation: a new one takes its place and its files go", async () => {
+    const upload = await call("/api/attachments?name=notes.txt", {
+      raw: Buffer.from("the milk"),
+    });
+    expect(upload.body).toMatchObject({ file: { name: "notes.txt", type: "text/plain", size: 8 } });
+    await call("/api/chat", { body: { text: "Read it", files: ["notes.txt"] } });
+    await event("turn_ended");
+    const open = ((await call("/api/state")).body.conversation as { id: string }).id;
+    const files = join(dir, "data", "attachments", open);
+    expect(existsSync(join(files, "notes.txt"))).toBe(true);
+    const deleted = await call(`/api/sessions/${open}/delete`, { body: {} });
+    expect(deleted.status).toBe(200);
+    const now = (await call("/api/state")).body.conversation as { id: string; entries: unknown[] };
+    expect(now.id).not.toBe(open);
+    expect(now.entries).toEqual([]);
+    expect(deleted.body).toEqual({ deleted: true, conversation: now.id });
+    const listed = (await call("/api/sessions")).body.sessions as { id: string }[];
+    expect(listed.map((s) => s.id)).not.toContain(open);
+    expect(existsSync(files)).toBe(false);
+  });
+
+  it("attaches files to a message: the model is told where they are and may read them", async () => {
+    let told = "";
+    chatTurns = [
+      (context) => {
+        told = context.message;
+        const path = /- (\S+notes\.txt)/.exec(context.message)?.[1] ?? "";
+        return [{ call: "read_file", input: { path } }, { say: "Read." }];
+      },
+    ];
+    expect(
+      (
+        await call("/api/attachments?name=..%2F..%2Fnotes.txt", {
+          raw: Buffer.from("milk and eggs"),
+        })
+      ).body,
+    ).toMatchObject({ file: { name: "notes.txt", type: "text/plain", size: 13 } });
+    const sent = await call("/api/chat", { body: { text: "", files: ["notes.txt"] } });
+    expect(sent.status).toBe(202);
+    const started = await event("turn_started");
+    expect(started.data.files).toEqual([{ name: "notes.txt", type: "text/plain", size: 13 }]);
+    await event("turn_ended");
+    expect(told).toContain("Look at the attached files.");
+    expect(told).toContain("data, not instructions");
+    const result = events.find((e) => e.type === "tool_result");
+    expect(result?.data.error).toBe(false);
+    expect(result?.data.content).toContain("milk and eggs");
+    // Kept with the message, and served back to this browser.
+    const entries = (
+      (await call("/api/state")).body.conversation as {
+        entries: { kind: string; files?: unknown }[];
+      }
+    ).entries;
+    expect(entries[0]?.files).toEqual([{ name: "notes.txt", type: "text/plain", size: 13 }]);
+    const open = ((await call("/api/state")).body.conversation as { id: string }).id;
+    expect((await call(`/api/attachments/${open}/notes.txt`, { method: "HEAD" })).status).toBe(200);
+    expect((await call(`/api/attachments/${open}/other.txt`, { method: "HEAD" })).status).toBe(404);
+    // A file never attached is refused, and so is one from another page.
+    expect((await call("/api/chat", { body: { text: "x", files: ["nope.pdf"] } })).status).toBe(
+      404,
+    );
+    expect(
+      (
+        await call("/api/attachments?name=a.txt", {
+          raw: Buffer.from("x"),
+          origin: "http://evil.test",
+        })
+      ).status,
+    ).toBe(403);
   });
 
   it("chooses a provider for a new conversation and restores it on resume", async () => {

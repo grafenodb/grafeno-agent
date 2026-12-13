@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- **Attach files to a message.** The composer takes documents, images and
+  data (the clip button, a drop, or a pasted screenshot), up to 10 files
+  of 25 MB. They are kept beside the conversation in the data folder,
+  never in the project; the message tells the agent where they are, and
+  it opens one with its own tools (an image with read_file, a PDF, Word or
+  Excel file with read_document) only when it needs it. Images show as
+  thumbnails in the conversation. In the terminal: `/attach <path>`.
+- **New conversations show at once** as "Untitled conversation" and take their
+  title from the first message.
+- **Delete the open conversation.** It is gone with its attached files and
+  any scheduled task's link to it; a new conversation takes its place.
+  Another project's conversation can be deleted without opening it. In the
+  terminal: `/delete yes`.
+- **Answers appear as they are written.** The reply is revealed at about
+  eight frames behind the model, with a caret; three dots show the agent
+  working before its first words, instead of "The agent is answering…".
+- **Extensions page** for skills (installed with the Skills CLI from a
+  repository, URL or folder), connectors (MCP servers: a command or a URL,
+  turned on and off or removed) and plugins (GitHub, GitLab). Each change
+  runs the command line's own command; `/skills`, `/mcp` and `/plugins`
+  in the terminal take the same arguments, and `grafeno-agent mcp
+enable|disable <name>` is new.
+- **Where the agent keeps its files**, in the right panel (each folder
+  opens in the file manager), `/files` and `grafeno-agent files`:
+  conversations, attached files, runs, the usage ledger and the settings.
+- **Fewer tokens a turn.** Tools for a kind of work wait in groups the
+  model loads with `load_tools` when a task needs them: the memory's
+  palace, timeline and marking tools (about 3,600 tokens less on every
+  turn of an API model), and the new `create_document`, which makes Word
+  documents from Markdown and Excel workbooks from rows. Agents run by
+  their own program (Claude Code, Codex, ACP) still get every tool, and
+  defer what they do not need themselves.
+- **The system and its shell, said.** The command tool and the
+  instructions say which system it is and which shell runs commands (Git's
+  bash or cmd on Windows), and the syntax to write, so a model does not
+  write PowerShell for bash.
+
 - **The week on the home page, and `grafeno-agent stats`.** Each model
   turn (chats, runs' workers, scheduled tasks) is noted in `usage.jsonl`
   with its agent, model, project and the tokens the provider reported, and

@@ -1,3 +1,4 @@
+import { isImage, MAX_ATTACHMENT_BYTES } from "../attachments.js";
 import {
   createServer,
   request as httpRequest,
@@ -120,7 +121,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Resource-Policy": "same-origin",
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 
 function send(
@@ -143,6 +144,17 @@ const json = (res: ServerResponse, status: number, value: unknown, extra = {}): 
   send(res, status, JSON.stringify(value), "application/json; charset=utf-8", extra);
 };
 
+async function readBytes(req: IncomingMessage, limit: number): Promise<Buffer> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > limit) throw new Error("too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function readBody(req: IncomingMessage, limit = 16_384): Promise<string> {
   let size = 0;
   const chunks: Buffer[] = [];
@@ -159,6 +171,8 @@ async function readBody(req: IncomingMessage, limit = 16_384): Promise<string> {
  * says the last one it got (Last-Event-ID, or ?after=) and gets what it missed.
  */
 function stream(req: IncomingMessage, res: ServerResponse, api: WebApi, keepAliveMs: number): void {
+  // Each piece of an answer goes out at once, not held to fill a packet.
+  req.socket.setNoDelay(true);
   res.writeHead(200, {
     ...SECURITY_HEADERS,
     "Content-Type": "text/event-stream; charset=utf-8",
@@ -362,6 +376,40 @@ export async function startWebServer(options: WebServerOptions): Promise<WebServ
       }
       if (method === "GET" && path === "/api/events") {
         stream(req, res, api, options.keepAliveMs ?? 25_000);
+        return;
+      }
+      // A file attached to the next message: its bytes as they are, its name in the query.
+      if (method === "POST" && path === "/api/attachments") {
+        if (!sameOrigin(req, port)) {
+          json(res, 403, { error: "Only this server's pages may do that." });
+          return;
+        }
+        const name = new URL(req.url ?? "/", `http://${WEB_HOST}`).searchParams.get("name") ?? "";
+        let bytes: Buffer;
+        try {
+          bytes = await readBytes(req, MAX_ATTACHMENT_BYTES);
+        } catch {
+          json(res, 413, {
+            error: `Files up to ${String(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB.`,
+          });
+          return;
+        }
+        const answer = await api.attach(name, bytes);
+        json(res, answer.status, answer.body);
+        return;
+      }
+      // An attached file, to show it: an image inline, anything else as a download.
+      const file = /^\/api\/attachments\/([A-Za-z0-9-]+)\/([^/]+)$/.exec(path);
+      if (reading && file) {
+        const found = await api.attachment(file[1] ?? "", decodeURIComponent(file[2] ?? ""));
+        if (!found) {
+          json(res, 404, { error: "No such file." });
+          return;
+        }
+        const image = isImage(found.type);
+        send(res, 200, readFileSync(found.path), image ? found.type : "application/octet-stream", {
+          "Content-Disposition": `${image ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(found.name)}`,
+        });
         return;
       }
       let body: Record<string, unknown>;

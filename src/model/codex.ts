@@ -113,8 +113,9 @@ class CodexConversation implements Conversation {
   ) {}
 
   async start(): Promise<void> {
-    this.#tools = await serveTools(this.conversation.tools.tools, (name, input) =>
-      this.#runTool(name, input),
+    this.#tools = await serveTools(
+      this.conversation.tools.everyTool ?? this.conversation.tools.tools,
+      (name, input) => this.#runTool(name, input),
     );
     // A private, empty folder: nothing of the user's for Codex to read, and
     // the read-only sandbox rejects any patch there.

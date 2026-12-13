@@ -22,6 +22,15 @@ import { describeReport } from "../orchestrator/telemetry.js";
 import type { ProjectEntry, ProjectLeftovers } from "../projects.js";
 import { isDue, nextOf, type Schedule, type ScheduleStore } from "../schedules.js";
 import { summarizeUsage, type UsageEntry } from "../usage-ledger.js";
+import type { Extensions } from "../app/extensions.js";
+import type { StoragePlace } from "../app/storage-places.js";
+import {
+  dropAttachments,
+  findAttachment,
+  MAX_ATTACHMENTS,
+  saveAttachment,
+  type Attachment,
+} from "../attachments.js";
 import type { SystemScheduler } from "../app/schedule-system.js";
 import type { Provider } from "../providers/types.js";
 
@@ -100,6 +109,82 @@ export interface WebProvider {
   };
 }
 
+const WORD = /^[\w@./:#~+-]+$/;
+
+/**
+ * The command line's arguments for a change asked from the web: only the
+ * changes offered there, each value checked (no spaces or shell characters
+ * where the command takes a word).
+ */
+export function extensionArgs(
+  kind: string,
+  body: Record<string, unknown>,
+): { kind: "skills" | "mcp" | "plugins"; args: string[] } | string {
+  const str = (key: string) => (typeof body[key] === "string" ? body[key].trim() : "");
+  const action = str("action");
+  const global = body.global === true ? ["-g"] : [];
+  switch (kind) {
+    case "skills": {
+      if (action === "add") {
+        const source = str("source");
+        if (!WORD.test(source)) return "Say where from: owner/repo, a URL or a path.";
+        const skill = str("skill");
+        if (skill !== "" && !WORD.test(skill)) return "A skill's name has no spaces.";
+        return { kind, args: ["add", source, ...(skill ? ["--skill", skill] : []), ...global] };
+      }
+      if (action === "remove" || action === "new") {
+        const name = str("name");
+        if (!WORD.test(name)) return "Say which skill, by its name.";
+        if (action === "remove") return { kind, args: ["remove", name, ...global] };
+        return { kind, args: ["new", name, "--description", str("description"), ...global] };
+      }
+      if (action === "update") return { kind, args: ["update", ...global] };
+      return 'Send {"action": "add" | "remove" | "new" | "update", …}.';
+    }
+    case "mcp": {
+      const name = str("name");
+      if (action === "check") return { kind, args: ["list"] };
+      if (!WORD.test(name)) return "Name the server: letters, digits, - and _.";
+      if (action === "remove" || action === "enable" || action === "disable") {
+        return { kind, args: [action, name] };
+      }
+      if (action !== "add")
+        return 'Send {"action": "add" | "remove" | "enable" | "disable" | "check", …}.';
+      const pairs = (key: string, flag: string) =>
+        (Array.isArray(body[key]) ? body[key] : [])
+          .filter((v): v is string => typeof v === "string" && /^[A-Za-z_][\w-]*=/.test(v))
+          .flatMap((v) => [flag, v]);
+      const force = body.force === true ? ["--force"] : [];
+      const url = str("url");
+      if (url !== "") {
+        if (!/^https?:\/\/\S+$/.test(url)) return "The URL starts with http:// or https://.";
+        return {
+          kind,
+          args: ["add", name, "--url", url, ...pairs("headers", "--header"), ...force],
+        };
+      }
+      const command = str("command");
+      if (command === "") return "Give the command that runs the server, or its URL.";
+      const rest = Array.isArray(body.args)
+        ? body.args.filter((a): a is string => typeof a === "string")
+        : [];
+      return {
+        kind,
+        args: ["add", name, ...pairs("env", "--env"), ...force, "--", command, ...rest],
+      };
+    }
+    case "plugins": {
+      const id = str("id");
+      if (!/^[a-z]+$/.test(id)) return "Say which plugin.";
+      if (action !== "enable" && action !== "disable")
+        return 'Send {"action": "enable" | "disable", "id": …}.';
+      return { kind, args: [action, id, ...(body.force === true ? ["--force"] : [])] };
+    }
+    default:
+      return "Skills, mcp or plugins.";
+  }
+}
+
 export interface WebApiOptions {
   /** The chat session, started on first use. */
   readonly session: (cwd?: string) => Promise<AgentSession>;
@@ -121,6 +206,13 @@ export interface WebApiOptions {
   readonly usage?: (since: Date) => readonly UsageEntry[];
   /** The system's scheduler (Task Scheduler), to run them with the server off. */
   readonly system?: SystemScheduler;
+  /** Skills, MCP servers and plugins: listed, and changed by the command line's own commands. */
+  readonly extensions?: Extensions;
+  /** Where the agent keeps what it makes, and how to open a folder in the system's file manager. */
+  readonly storage?: {
+    readonly places: (project: string, conversation: string) => readonly StoragePlace[];
+    readonly reveal: (path: string) => void;
+  };
   /**
    * A memory's graph, and a memory's engrams: a project's (by its folder) or,
    * with null, the one outside projects. Only reads.
@@ -424,18 +516,43 @@ export class WebApi {
   }
 
   async #send(body: Record<string, unknown>, checkpoint = false): Promise<ApiAnswer> {
-    const text = checkpoint ? "/checkpoint" : typeof body.text === "string" ? body.text.trim() : "";
+    const asked = Array.isArray(body.files)
+      ? body.files.filter((f): f is string => typeof f === "string")
+      : [];
+    const given = checkpoint
+      ? "/checkpoint"
+      : typeof body.text === "string"
+        ? body.text.trim()
+        : "";
+    // Files alone are a message too: the agent is asked to look at them.
+    const text = given === "" && asked.length > 0 ? "Look at the attached files." : given;
     if (text === "") return fail(400, 'Send the message as JSON: {"text": "…"}.');
     if (text.length > MAX_TEXT) return fail(413, "That message is too long.");
+    if (asked.length > MAX_ATTACHMENTS) {
+      return fail(413, `Up to ${String(MAX_ATTACHMENTS)} files on one message.`);
+    }
     if (this.#turn) return fail(409, "A message is being answered: wait, or cancel it.");
     const session = await this.#chat();
+    const files: Attachment[] = [];
+    for (const name of asked) {
+      const found = findAttachment(session.conversation.id, name);
+      if (!found) return fail(404, `${name} is not attached to this conversation: send it again.`);
+      files.push(found);
+    }
     const id = randomUUID();
     const controller = new AbortController();
-    this.#publish("turn_started", { turn: id, text });
+    this.#publish("turn_started", {
+      turn: id,
+      text,
+      ...(files.length > 0
+        ? { files: files.map((f) => ({ name: f.name, type: f.type, size: f.size })) }
+        : {}),
+    });
     // A checkpoint is a turn of its own: the model saves where the work stands.
     const done = session
       .send(checkpoint ? session.memory.endOfSession() : text, {
         signal: controller.signal,
+        ...(files.length > 0 ? { files } : {}),
         onEvent: (event) => {
           if (event.type === "text") this.#publish("text", { turn: id, text: event.text });
           else if (event.type === "tool_call") {
@@ -733,6 +850,30 @@ export class WebApi {
     }
   }
 
+  /** Keeps a file attached to the open conversation, for the next message. */
+  async attach(name: string, bytes: Uint8Array): Promise<ApiAnswer> {
+    const session = await this.#chat();
+    try {
+      const saved = saveAttachment(session.conversation.id, name, bytes);
+      return ok({
+        file: { name: saved.name, type: saved.type, size: saved.size },
+        conversation: session.conversation.id,
+      });
+    } catch (error) {
+      return fail(413, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** A file attached to a conversation of this project, to show it (an image's thumbnail). */
+  async attachment(conversation: string, name: string): Promise<Attachment | undefined> {
+    await this.#chat();
+    try {
+      return findAttachment(conversation, name);
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Runs one task now and says how it went (the command line's `schedules run`). */
   async runScheduleNow(id: string): Promise<string> {
     const store = this.#options.schedules;
@@ -813,6 +954,21 @@ export class WebApi {
     this.#publish("schedule_ended", { id: schedule.id, name: schedule.name, ok: result.ok });
   }
 
+  /** A deleted conversation leaves no link behind: a scheduled task's last run points nowhere. */
+  #forgetConversation(id: string): void {
+    // Its attached files go with it.
+    dropAttachments(id);
+    const store = this.#options.schedules;
+    if (!store) return;
+    for (const s of store.list()) {
+      if (s.last?.conversation === id) {
+        const last = { ...s.last };
+        delete last.conversation;
+        store.ran(s.id, new Date(s.lastRun ?? s.created), last);
+      }
+    }
+  }
+
   #scheduleView(schedule: Schedule): Record<string, unknown> {
     return {
       ...schedule,
@@ -867,6 +1023,41 @@ export class WebApi {
         const days = Number.isInteger(asked) && asked >= 1 && asked <= 90 ? asked : 7;
         const since = new Date(Date.now() - (days + 1) * 24 * 3600_000);
         return ok({ usage: summarizeUsage(this.#options.usage?.(since) ?? [], { days }) });
+      }
+      case "extensions": {
+        const extensions = this.#options.extensions;
+        if (!extensions)
+          return reading ? ok({ available: false }) : fail(404, "Not available here.");
+        const session = await this.#chat();
+        const cwd = session.workspace.root;
+        if (reading && !b) return ok({ available: true, ...(await extensions.list(cwd)) });
+        if (reading || !b || c) break;
+        const args = extensionArgs(b, body);
+        if (typeof args === "string") return fail(400, args);
+        const ran = await extensions.run(args.kind, args.args, cwd);
+        return ran.code === 0
+          ? ok({ output: ran.lines, ...(await extensions.list(cwd)) })
+          : fail(
+              ran.code === 2 ? 400 : 502,
+              ran.lines.filter((l) => l.trim() !== "").join("\n") || "It did not work.",
+            );
+      }
+      case "storage": {
+        const storage = this.#options.storage;
+        if (!storage) return reading ? ok({ places: [] }) : fail(404, "Not available here.");
+        const session = await this.#chat();
+        const places = storage.places(session.memory.project.name, session.conversation.id);
+        if (reading && !b)
+          return ok({ places: places.map((p) => ({ ...p, exists: existsSync(p.path) })) });
+        if (!reading && b === "open" && !c) {
+          // Only a place listed here: the request names it, never a path.
+          const place = places.find((p) => p.id === body.id);
+          if (!place) return fail(404, "No such place.");
+          if (!existsSync(place.path)) return fail(404, "Nothing is kept there yet.");
+          storage.reveal(place.path);
+          return ok({ opened: true });
+        }
+        break;
       }
       case "schedules": {
         const store = this.#options.schedules;
@@ -976,10 +1167,26 @@ export class WebApi {
           });
         }
         if (!reading && b && c === "delete" && !d) {
-          if (b === session.conversation.id) return fail(409, "Open another conversation first.");
-          return session.deleteConversation(b)
-            ? ok({ deleted: true })
-            : fail(404, "No such conversation.");
+          // Another project's (or, with "", one outside any), without opening it.
+          if (typeof body.project === "string") {
+            const folder =
+              body.project === ""
+                ? this.#options.home
+                : this.#options.projects?.list().find((p) => p.path === body.project)?.path;
+            if (folder === undefined) return fail(404, "That project is not in the project list.");
+            const name = detectProject(folder, process.env.AGENT_PROJECT).name;
+            if (name !== session.memory.project.name || b !== session.conversation.id) {
+              if (!session.store.remove(name, b)) return fail(404, "No such conversation.");
+              this.#forgetConversation(b);
+              return ok({ deleted: true });
+            }
+          }
+          // The one open: a new, empty one takes its place first, so nothing of it stays on screen.
+          const open = b === session.conversation.id;
+          if (open) await session.deleteOpenConversation();
+          else if (!session.deleteConversation(b)) return fail(404, "No such conversation.");
+          this.#forgetConversation(b);
+          return ok({ deleted: true, ...(open ? { conversation: session.conversation.id } : {}) });
         }
         break;
       }

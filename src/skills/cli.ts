@@ -59,6 +59,39 @@ export function skillsArguments(
   }
 }
 
+/** Runs the Skills CLI as runSkills does, its output kept (for the web) rather than shown. */
+export function runSkillsQuietly(
+  args: readonly string[],
+  cwd: string,
+  say: (line: string) => void,
+  command: SkillsCommand = skillsCommand(),
+): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn(command.command, [...command.prefix, ...args], {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
+    });
+    let rest = "";
+    const take = (chunk: Buffer) => {
+      const lines = (rest + chunk.toString("utf8")).split(/\r?\n/);
+      rest = lines.pop() ?? "";
+      // eslint-disable-next-line no-control-regex
+      for (const line of lines) say(line.replace(/\u001b\[[0-9;]*[A-Za-z]/g, ""));
+    };
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
+    child.on("error", () => {
+      resolve(127);
+    });
+    child.on("close", (code) => {
+      if (rest !== "") say(rest);
+      resolve(code ?? 1);
+    });
+  });
+}
+
 /**
  * Runs the Skills CLI in a folder (the project, so that a project install
  * lands in its .agents/skills), its output shown as it comes; resolves with

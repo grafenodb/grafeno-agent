@@ -15,7 +15,13 @@ export interface Approval {
 }
 
 export type Item =
-  | { readonly kind: "user"; readonly key: string; readonly text: string }
+  | {
+      readonly kind: "user";
+      readonly key: string;
+      readonly text: string;
+      /** Files attached to the message. */
+      readonly files?: readonly FileRef[];
+    }
   | {
       readonly kind: "assistant";
       readonly key: string;
@@ -44,10 +50,29 @@ export type Item =
       readonly tone: "info" | "error";
     };
 
+/** A file attached to a message: its name (in the conversation's files) and kind. */
+export interface FileRef {
+  readonly name: string;
+  readonly type: string;
+  readonly size: number;
+}
+
 export interface Entry {
   readonly kind: "user" | "assistant" | "tool" | "notice";
   readonly text: string;
   readonly failed?: boolean;
+  readonly files?: readonly FileRef[];
+}
+
+function filesOf(value: unknown): readonly FileRef[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  return value.filter(
+    (f): f is FileRef =>
+      typeof f === "object" &&
+      f !== null &&
+      typeof (f as FileRef).name === "string" &&
+      typeof (f as FileRef).type === "string",
+  );
 }
 
 /** What `GET /api/state` answers, as far as this view needs it. */
@@ -109,7 +134,9 @@ export function fromState(state: ServerState): View {
     const key = `saved-${String(i)}`;
     switch (entry.kind) {
       case "user":
-        return { kind: "user", key, text: entry.text };
+        return entry.files?.length
+          ? { kind: "user", key, text: entry.text, files: entry.files }
+          : { kind: "user", key, text: entry.text };
       case "assistant":
         return { kind: "assistant", key, text: entry.text, streaming: false };
       case "tool": {
@@ -151,7 +178,15 @@ export function apply(view: View, event: ServerEvent): View {
         ...next,
         busy: true,
         turn,
-        items: [...view.items, { kind: "user", key: `${turn}:user`, text: text(d.text) }],
+        items: [
+          ...view.items,
+          {
+            kind: "user",
+            key: `${turn}:user`,
+            text: text(d.text),
+            ...((files) => (files ? { files } : {}))(filesOf(d.files)),
+          },
+        ],
       };
     case "text": {
       const last = view.items.at(-1);
