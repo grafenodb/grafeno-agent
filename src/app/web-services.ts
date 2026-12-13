@@ -11,7 +11,13 @@ import {
 import { NotAProject, WebApi, type WebProvider } from "../web/api.js";
 import { loadConfig } from "../config.js";
 import { readEngrams, readGraph } from "./memory-graph.js";
-import { addProject, loadProjects, removeProject } from "../projects.js";
+import { ScheduleStore } from "../schedules.js";
+import { addProject, loadProjects, removeProject, setProjectFolders } from "../projects.js";
+import {
+  clearLeftoversEverywhere,
+  deleteProjectEverywhere,
+  leftoversOf,
+} from "./project-delete.js";
 import { autoMembers, autoMode, autoModels, readTeam, teamSetting } from "../providers/index.js";
 import { chatProvider } from "../providers/chat.js";
 import { createOrchestrator, describePlan } from "./orchestrate.js";
@@ -24,9 +30,10 @@ import { realServices } from "./services.js";
 export function realWebApi(version: string): WebApi {
   const services = realServices(version);
   const env = process.env;
-  return new WebApi({
+  const api = new WebApi({
     session: (cwd) => services.start(cwd ? { cwd } : undefined),
     home: conversationsHome(),
+    schedules: new ScheduleStore(),
     orchestrator: (settings, extra, cwd) =>
       createOrchestrator({ ...settings, ...(cwd ? { cwd } : {}) }, extra),
     describePlan,
@@ -57,6 +64,17 @@ export function realWebApi(version: string): WebApi {
       add: (path, name, folders) =>
         addProject(path, name, { create: true, ...(folders ? { folders } : {}) }),
       remove: (name) => removeProject(name),
+      delete: async (name) => {
+        const done = await deleteProjectEverywhere(name);
+        if (typeof done.namespace === "object") throw new Error(done.namespace.failed);
+        return { sessions: done.sessions };
+      },
+      leftovers: (path, name) => {
+        const left = leftoversOf(path, name);
+        return left && (left.sessions > 0 || left.runs) ? left : undefined;
+      },
+      clearLeftovers: (left) => clearLeftoversEverywhere(left),
+      setFolders: (name, folders) => setProjectFolders(name, folders),
     },
     mode: {
       read: () => ({ auto: autoMode(env), members: autoMembers(env), models: autoModels(env) }),
@@ -129,6 +147,9 @@ export function realWebApi(version: string): WebApi {
       },
     },
   });
+  // Scheduled tasks run while the web server is up.
+  api.startSchedules();
+  return api;
 }
 
 /** How long a provider's check is kept before it is asked again. */

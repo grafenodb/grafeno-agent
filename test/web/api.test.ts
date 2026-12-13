@@ -10,7 +10,16 @@ import { FakeModel, type FakeTurn } from "../../src/model/index.js";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.js";
 import type { Provider } from "../../src/providers/types.js";
 import { SessionStore } from "../../src/sessions/store.js";
-import { addProject, loadProjects, removeProject } from "../../src/projects.js";
+import {
+  addProject,
+  clearLeftovers,
+  deleteProject,
+  loadProjects,
+  projectLeftovers,
+  removeProject,
+  setProjectFolders,
+} from "../../src/projects.js";
+import { ScheduleStore } from "../../src/schedules.js";
 import { runSettings, WebApi, type WebEvent } from "../../src/web/api.js";
 import { DeviceStore } from "../../src/web/devices.js";
 import { cookieName, startWebServer, type WebServer } from "../../src/web/server.js";
@@ -61,6 +70,8 @@ let otherOn = true;
 let options: ConstructorParameters<typeof WebApi>[0];
 const saved = { leader: "", team: "" };
 let stopEvents: () => void;
+/** Namespaces dropped (a project deleted for good, or started afresh). */
+let dropped: string[] = [];
 const git = (...args: string[]) =>
   execFileSync("git", args, { cwd: repo, encoding: "utf8", windowsHide: true }).trim();
 
@@ -203,6 +214,7 @@ const event = (type: string, match: (data: Record<string, unknown>) => boolean =
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "ga-web-api-"));
+  dropped = [];
   repo = join(dir, "project");
   mkdirSync(repo);
   git("init", "-q", "-b", "main");
@@ -266,11 +278,50 @@ beforeEach(async () => {
       setEnabled: (id, enabled) =>
         id === "fake" ? `fake is ${enabled ? "on" : "off"}` : undefined,
     },
+    schedules: new ScheduleStore(join(dir, "schedules.json")),
     projects: {
       list: () => loadProjects(projectFile, config.namespace),
-      add: (path, name) =>
-        addProject(path, name, { file: projectFile, create: true, base: config.namespace }),
+      add: (path, name, folders) =>
+        addProject(path, name, {
+          file: projectFile,
+          create: true,
+          base: config.namespace,
+          ...(folders ? { folders } : {}),
+        }),
       remove: (name) => removeProject(name, projectFile),
+      delete: async (name) => ({
+        sessions: (
+          await deleteProject(name, {
+            file: projectFile,
+            sessionsDir: join(dir, "sessions"),
+            dataDir: join(dir, "data"),
+            dropNamespace: (ns) => {
+              dropped.push(ns);
+              return Promise.resolve(true);
+            },
+          })
+        ).sessions,
+      }),
+      leftovers: (path, name) => {
+        const left = projectLeftovers(path, name, {
+          file: projectFile,
+          sessionsDir: join(dir, "sessions"),
+          dataDir: join(dir, "data"),
+          base: config.namespace,
+        });
+        return left && (left.sessions > 0 || left.runs) ? left : undefined;
+      },
+      clearLeftovers: async (left) => {
+        await clearLeftovers(left, {
+          sessionsDir: join(dir, "sessions"),
+          dataDir: join(dir, "data"),
+          dropNamespace: (ns) => {
+            dropped.push(ns);
+            return Promise.resolve(true);
+          },
+        });
+      },
+      setFolders: (name, folders) => setProjectFolders(name, folders, projectFile),
     },
     mode: {
       read: () => ({ auto, members, models }),
@@ -367,6 +418,44 @@ describe("the web API", { timeout: 60_000 }, () => {
     await until(() => (again.events.length >= events.length ? true : undefined), "the replay");
     expect(again.events.map((e) => e.id)).toEqual(events.map((e) => e.id));
     again.stop();
+  });
+
+  it("shows a command's output as it runs and passes the person's answer to it", async () => {
+    chatTurns = [
+      [
+        { call: "run_command", input: { command: 'echo "Name?"; read name; echo "hi $name"' } },
+        { say: "Done." },
+      ],
+    ];
+    await call("/api/chat", { body: { text: "Ask my name" } });
+    const asked = await event("approval");
+    await call(`/api/approvals/${String(asked.data.id)}`, { body: { allow: true } });
+    const open = await event("tool_input", (d) => d.open === true);
+    await event("tool_output", (d) => String(d.text).includes("Name?"));
+    expect((await call("/api/input/nobody", { body: { text: "x\n" } })).status).toBe(404);
+    expect((await call(`/api/input/${String(open.data.call)}`, { body: {} })).status).toBe(400);
+    expect(
+      (await call(`/api/input/${String(open.data.call)}`, { body: { text: "Ana\n" } })).status,
+    ).toBe(200);
+    await event("turn_ended");
+    const shown = events
+      .filter((e) => e.type === "tool_output")
+      .map((e) => String(e.data.text))
+      .join("");
+    expect(shown).toContain("hi Ana");
+    expect(events.some((e) => e.type === "tool_input" && e.data.open === false)).toBe(true);
+    // Live output is for who watches: not kept for a browser that comes back.
+    const again = listen(0);
+    await until(
+      () => (again.events.some((e) => e.type === "turn_ended") ? true : undefined),
+      "replay",
+    );
+    expect(again.events.some((e) => e.type === "tool_output")).toBe(false);
+    again.stop();
+    // Once it ended, nothing more is written to it.
+    expect(
+      (await call(`/api/input/${String(open.data.call)}`, { body: { text: "late\n" } })).status,
+    ).toBe(404);
   });
 
   it("holds a tool call that asks until the person answers, and does what they said", async () => {
@@ -650,6 +739,100 @@ describe("the web API", { timeout: 60_000 }, () => {
       /^Started a fresh conversation: asked for \(fresh, from the page\)/,
     );
     expect(((await call("/api/state")).body.conversation as { id: string }).id).toBe(before);
+  });
+
+  it("runs a scheduled task at its time, in a session of its own, asking nothing", async () => {
+    expect(
+      (await call("/api/schedules", { body: { name: "Bad", prompt: "x", when: "soon" } })).status,
+    ).toBe(400);
+    const made = await call("/api/schedules", {
+      body: { name: "Nightly", prompt: "Write sched.txt", when: "0 3 * * *", project: repo },
+    });
+    expect(made.status).toBe(200);
+    const id = (made.body.schedule as { id: string; next: string }).id;
+    expect((made.body.schedule as { next: string }).next).toMatch(/T/);
+    chatTurns = [
+      [{ call: "write_file", input: { path: "sched.txt", content: "x\n" } }, { say: "Tried." }],
+    ];
+    // Not yet its time: nothing runs.
+    await api.tick(new Date());
+    expect(events.some((e) => e.type === "schedule_started")).toBe(false);
+    // Its time (a day later): it runs; nobody can say yes, so the write is refused.
+    await api.tick(new Date(Date.now() + 26 * 3600_000));
+    await event("schedule_ended", (d) => d.id === id);
+    expect(existsSync(join(repo, "sched.txt"))).toBe(false);
+    const listed = (await call("/api/schedules")).body.schedules as {
+      last?: { ok: boolean; text: string; conversation?: string };
+    }[];
+    expect(listed[0]?.last).toMatchObject({ ok: true, text: "Tried." });
+    expect(listed[0]?.last?.conversation).toBeTruthy();
+    // Allowed to change things, and run now from the page.
+    await call(`/api/schedules/${id}`, { body: { changes: true } });
+    expect((await call(`/api/schedules/${id}/run`, { body: {} })).body).toEqual({ started: true });
+    await until(() => (existsSync(join(repo, "sched.txt")) ? true : undefined), "the file");
+    await until(
+      () => (events.filter((e) => e.type === "schedule_ended").length === 2 ? true : undefined),
+      "the second run",
+    );
+    expect((await call(`/api/schedules/${id}/delete`, { body: {} })).body).toEqual({
+      deleted: true,
+    });
+  });
+
+  it("asks before a new project takes up what a removed one of its name left", async () => {
+    const make = (extra: Record<string, unknown> = {}) =>
+      call("/api/projects/new", { body: { name: "again", ...extra } });
+    const first = await make();
+    expect(first.status).toBe(200);
+    const path = (first.body.project as { path: string }).path;
+    // It had a conversation, then was taken off the list only.
+    mkdirSync(join(dir, "sessions", "again"), { recursive: true });
+    writeFileSync(join(dir, "sessions", "again", "old.json"), "{}");
+    expect((await call("/api/projects/remove", { body: { path } })).body).toMatchObject({
+      removed: true,
+    });
+    const asked = await make();
+    expect(asked.status).toBe(200);
+    expect(asked.body.project).toBeNull();
+    expect(asked.body.leftovers).toEqual({ sessions: 1, runs: false, name: "again" });
+    expect(loadProjects(join(dir, "projects.json"), config.namespace)).toHaveLength(0);
+    // Afresh: its memory and conversations go first.
+    expect((await make({ leftovers: "clear" })).status).toBe(200);
+    expect(dropped).toEqual([`${config.namespace}--again`]);
+    expect(existsSync(join(dir, "sessions", "again"))).toBe(false);
+    // Deleted for good: made again, nothing is left to ask about.
+    mkdirSync(join(dir, "sessions", "again"), { recursive: true });
+    writeFileSync(join(dir, "sessions", "again", "new.json"), "{}");
+    expect(
+      (await call("/api/projects/remove", { body: { path, conversations: true } })).body,
+    ).toMatchObject({ removed: true, conversations: 1 });
+    expect((await make()).status).toBe(200);
+  });
+
+  it("changes the folders of a project already made", async () => {
+    const made = await call("/api/projects/new", { body: { name: "multi" } });
+    const path = (made.body.project as { path: string }).path;
+    const extra = join(dir, "extra");
+    mkdirSync(extra);
+    expect((await call("/api/projects/folders", { body: { path, folders: "x" } })).status).toBe(
+      400,
+    );
+    expect(
+      (await call("/api/projects/folders", { body: { path, folders: ["relative/path"] } })).status,
+    ).toBe(400);
+    const changed = await call("/api/projects/folders", { body: { path, folders: [extra] } });
+    expect(changed.status).toBe(200);
+    expect((changed.body.project as { folders: string[] }).folders).toEqual([extra]);
+    const listed = (await call("/api/projects")).body.projects as {
+      name: string;
+      folders?: string[];
+    }[];
+    expect(listed.find((p) => p.name === "multi")?.folders).toEqual([extra]);
+    // The open project's tools take them at once.
+    await call("/api/projects/select", { body: { path } });
+    await call("/api/projects/folders", { body: { path, folders: [extra] } });
+    const tools = await call("/api/state");
+    expect(tools.status).toBe(200);
   });
 
   it("keeps conversations outside any project apart, and lists a project's without opening it", async () => {

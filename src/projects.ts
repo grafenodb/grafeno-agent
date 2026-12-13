@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve, isAbsolute } from "node:path";
+import { detectProject } from "./memory/project.js";
 import { settingsPath } from "./settings-file.js";
 
 /**
@@ -156,9 +157,7 @@ export function addProject(
   if (folder === undefined && (name === undefined || name.trim() === ""))
     throw new Error("A project with no folder of its own needs a name.");
   // No folder given: one of its own, beside the list of projects.
-  const path = resolve(
-    folder ?? join(dirname(file), "projects", projectNamespace("p", name ?? "").slice(3)),
-  );
+  const path = resolve(folder ?? ownProjectFolder(name ?? "", file));
   const folders = [...new Set((options.folders ?? []).map((f) => resolve(f)))].filter(
     (f) => f !== path,
   );
@@ -199,6 +198,32 @@ export function addProject(
 }
 
 /** Takes a project off the list (nothing else); false when it was not listed. */
+/** The folder a project made with no folder of its own gets, beside the list of projects. */
+export function ownProjectFolder(name: string, file = projectsFile()): string {
+  return resolve(join(dirname(file), "projects", projectNamespace("p", name).slice(3)));
+}
+
+/** Sets the other folders a listed project works in (its own folder stays first). */
+export function setProjectFolders(
+  name: string,
+  folders: readonly string[],
+  file = projectsFile(),
+): ProjectEntry {
+  const projects = loadProjects(file);
+  const project = projects.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
+  if (!project) throw new Error(`No project is named ${name}.`);
+  const own = resolve(project.path);
+  const chosen = [...new Set(folders.map((f) => resolve(f)))].filter((f) => f !== own);
+  for (const f of chosen) if (!existsSync(f)) throw new Error(`${f} does not exist.`);
+  const changed: ProjectEntry = { ...project, folders: chosen };
+  if (chosen.length === 0) delete (changed as { folders?: readonly string[] }).folders;
+  save(
+    projects.map((p) => (p === project ? changed : p)),
+    file,
+  );
+  return changed;
+}
+
 export function removeProject(name: string, file = projectsFile()): boolean {
   const projects = loadProjects(file);
   const rest = projects.filter((p) => p.name.toLowerCase() !== name.trim().toLowerCase());
@@ -274,24 +299,7 @@ export async function deleteProject(
       runs: false,
     };
   }
-  const sessionsFolder = join(options.sessionsDir, folderOf(project.name));
-  let sessions = 0;
-  if (existsSync(sessionsFolder)) {
-    try {
-      sessions = readdirSync(sessionsFolder).filter((f) => f.endsWith(".json")).length;
-      rmSync(sessionsFolder, { recursive: true, force: true });
-    } catch {
-      // Left for another try; the namespace is gone already.
-    }
-  }
-  let runs = false;
-  for (const suffix of ["", "-wal", "-shm"]) {
-    const db = join(options.dataDir, "runs", `${folderOf(project.name)}.db${suffix}`);
-    if (existsSync(db)) {
-      rmSync(db, { force: true });
-      runs = true;
-    }
-  }
+  const { sessions, runs } = clearTraces(project, options);
   // The runs' copies of the project (git worktrees): removed, and git told to forget them.
   const worktrees = join(options.dataDir, "worktrees", folderOf(project.name));
   if (existsSync(worktrees)) {
@@ -308,4 +316,115 @@ export async function deleteProject(
   }
   removeProject(project.name, file);
   return { project, namespace, sessions, runs };
+}
+
+/**
+ * The names a project's conversations and runs are kept under: its own,
+ * and its folder's (a session names its project by its folder).
+ */
+function traceNames(project: { readonly name: string; readonly path: string }): string[] {
+  return [
+    ...new Set([
+      folderOf(project.name),
+      folderOf(detectProject(project.path, process.env.AGENT_PROJECT).name),
+    ]),
+  ];
+}
+
+/** Deletes a project's conversations and runs (not its memory, not its folder). */
+function clearTraces(
+  project: { readonly name: string; readonly path: string },
+  where: { readonly sessionsDir: string; readonly dataDir: string },
+): { sessions: number; runs: boolean } {
+  let sessions = 0;
+  let runs = false;
+  for (const name of traceNames(project)) {
+    const folder = join(where.sessionsDir, name);
+    if (existsSync(folder)) {
+      try {
+        sessions += readdirSync(folder).filter((f) => f.endsWith(".json")).length;
+        rmSync(folder, { recursive: true, force: true });
+      } catch {
+        // Left for another try.
+      }
+    }
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const db = join(where.dataDir, "runs", `${name}.db${suffix}`);
+      if (existsSync(db)) {
+        rmSync(db, { force: true });
+        runs = true;
+      }
+    }
+  }
+  return { sessions, runs };
+}
+
+/** What a project made now would find of an earlier one of its name or folder. */
+export interface ProjectLeftovers {
+  /** Conversations kept, and whether runs are. */
+  readonly sessions: number;
+  readonly runs: boolean;
+  /** The memory it would open: the earlier one's, if it had any. */
+  readonly namespace: string;
+  readonly name: string;
+  readonly path: string;
+}
+
+/**
+ * What a project removed from the list (not deleted) left behind, which a
+ * new project of the same name or folder would take up: its conversations,
+ * its runs and its memory. Nothing when the folder is a listed project's.
+ */
+export function projectLeftovers(
+  folder: string | undefined,
+  name: string | undefined,
+  where: {
+    readonly sessionsDir: string;
+    readonly dataDir: string;
+    readonly file?: string;
+    readonly base?: string;
+  },
+): ProjectLeftovers | undefined {
+  const file = where.file ?? projectsFile();
+  if (folder === undefined && (name === undefined || name.trim() === "")) return undefined;
+  const path = resolve(folder ?? ownProjectFolder(name ?? "", file));
+  const projects = loadProjects(file, where.base);
+  if (projects.some((p) => resolve(p.path) === path)) return undefined;
+  const chosen = (name ?? basename(path)).trim();
+  let sessions = 0;
+  let runs = false;
+  for (const kept of traceNames({ name: chosen, path })) {
+    try {
+      sessions += readdirSync(join(where.sessionsDir, kept)).filter((f) =>
+        f.endsWith(".json"),
+      ).length;
+    } catch {
+      // None kept under this name.
+    }
+    runs ||= existsSync(join(where.dataDir, "runs", `${kept}.db`));
+  }
+  return {
+    sessions,
+    runs,
+    namespace: projectNamespace(where.base ?? sharedNamespace(), chosen),
+    name: chosen,
+    path,
+  };
+}
+
+/**
+ * Starts a project afresh over what an earlier one left: its memory's
+ * namespace dropped (resolves to whether it was there), then its
+ * conversations and runs deleted. The folder is not touched.
+ */
+export async function clearLeftovers(
+  left: ProjectLeftovers,
+  where: {
+    readonly sessionsDir: string;
+    readonly dataDir: string;
+    readonly dropNamespace: (namespace: string) => Promise<boolean>;
+  },
+): Promise<{ sessions: number; runs: boolean; memory: boolean }> {
+  const memory = await where.dropNamespace(left.namespace);
+  return { ...clearTraces(left, where), memory };
 }

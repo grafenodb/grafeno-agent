@@ -1518,7 +1518,7 @@ input[type="checkbox"][role="switch"]:checked::before {
   margin: 0;
 }
 
-.project-dialog input {
+.project-dialog input:not([type="checkbox"], [type="radio"]) {
   width: 100%;
   padding: 0.55rem 0.7rem;
 }
@@ -1826,8 +1826,9 @@ button.danger {
 }
 
 /* A project's conversations, under it. */
-.conversations.nested {
-  margin: 0 0 0.3rem 1.1rem;
+.sidebar .conversations.nested {
+  margin: 0.3rem 0 0.5rem 1.1rem;
+  gap: 4px;
 }
 
 .project-item {
@@ -2117,7 +2118,7 @@ button.brand:hover {
 .sidebar ul {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .sidebar .side-item {
@@ -2210,59 +2211,145 @@ button.brand:hover {
 }
 
 .folder-picker {
-  width: min(36rem, 94vw);
+  width: min(38rem, 94vw);
+  display: grid;
+  gap: 0.6rem;
 }
 
-.folder-path {
+.project-dialog form.folder-path {
   display: flex;
   gap: 0.4rem;
 }
 
-.folder-path input {
+.project-dialog form.folder-path input {
   flex: 1;
   min-width: 0;
+}
+
+.project-dialog form.folder-path button {
+  flex: none;
 }
 
 .folder-roots {
   display: flex;
   flex-wrap: wrap;
   gap: 0.3rem;
-  margin: 0.5rem 0;
 }
 
 .folder-list {
   list-style: none;
   margin: 0;
   padding: 0.3rem;
-  max-height: min(50vh, 22rem);
+  height: min(50vh, 20rem);
   overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: 8px;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 2px;
+  background: var(--bg);
 }
 
 .folder-list li {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.5rem;
   min-width: 0;
+  padding: 0 0.4rem;
+  border-radius: 6px;
+}
+
+.folder-list li:hover {
+  background: var(--raised);
+}
+
+.folder-list input[type="checkbox"] {
+  flex: none;
+  margin: 0;
+}
+
+.project-dialog .folder-list label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 1;
+  padding: 0.35rem 0;
+}
+
+.folder-list .folder-here {
+  border-bottom: 1px solid var(--line);
+  border-radius: 6px 6px 0 0;
+  margin-bottom: 0.2rem;
+}
+
+.folder-here code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
 }
 
 .folder-open {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
   text-align: left;
   background: none;
   border: none;
-  padding: 0.3rem 0.4rem;
-  border-radius: 6px;
+  padding: 0.35rem 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.folder-open .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-open .chevron-right {
+  margin-left: auto;
+  color: var(--muted);
+}
+
 .folder-open:hover {
-  background: var(--raised);
+  background: none;
+  color: var(--brand);
+}
+
+.folder-open .folder-icon {
+  flex: none;
+  width: 1rem;
+  height: 0.8rem;
+  border: 1.5px solid var(--brand);
+  border-radius: 2px 3px 3px 3px;
+  position: relative;
+  opacity: 0.8;
+}
+
+.folder-open .folder-icon::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: -1.5px;
+  width: 0.45rem;
+  height: 3px;
+  border: 1.5px solid var(--brand);
+  border-bottom: none;
+  border-radius: 2px 2px 0 0;
+}
+
+.folder-chosen {
+  margin: 0;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+.folder-picker .buttons {
+  margin-top: 0;
 }
 
 /* The graph's legend, in the drawing's own shapes. */
@@ -2293,4 +2380,203 @@ button.brand:hover {
 
 .graph-bar form {
   margin-left: auto;
+}
+
+/* A command as it runs: its output, and a line to answer it. */
+.tool-live {
+  max-height: 16rem;
+  overflow: auto;
+  margin: 0.3rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.command-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+}
+
+.command-input > label:first-child {
+  flex: 1 1 14rem;
+  display: flex;
+}
+
+.command-input input[type="text"],
+.command-input input[type="password"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.command-input .hide-input {
+  font-size: 0.85em;
+  color: var(--muted);
+}
+
+.command-input .problem {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--error);
+}
+
+.folder-list .check-space {
+  flex: none;
+  width: 13px;
+}
+
+/* A new project over what an earlier one of its name left: go on, or start afresh. */
+.leftovers {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--warn-line);
+  border-radius: 8px;
+  background: var(--warn-bg);
+}
+
+.leftovers .buttons {
+  margin-top: 0;
+}
+
+.project-dialog .problem {
+  color: var(--error);
+}
+
+/* Scheduled tasks: a list of cards, and the form for a new one. */
+.schedules {
+  display: grid;
+  gap: 1rem;
+}
+
+.schedules-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.schedules-head h2,
+.schedules-head p {
+  margin: 0 0 0.3rem;
+}
+
+.schedule-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(22rem, 100%), 1fr));
+  gap: 0.8rem;
+}
+
+.schedule,
+.schedule-form {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.schedule.off {
+  opacity: 0.65;
+}
+
+.schedule-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.schedule h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.schedule-prompt {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.schedule-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.2rem 0.8rem;
+  margin: 0;
+  font-size: 0.9em;
+}
+
+.schedule-facts dt {
+  color: var(--muted);
+}
+
+.schedule-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.schedule-last {
+  padding: 0.5rem 0.6rem;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 0.9em;
+}
+
+.schedule-last .state {
+  color: var(--added);
+  font-weight: 600;
+}
+
+.schedule-last.failed .state {
+  color: var(--error);
+}
+
+.schedule-last p {
+  margin: 0.3rem 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 8rem;
+  overflow: auto;
+}
+
+.schedule .buttons,
+.schedule-form .buttons {
+  margin: 0;
+}
+
+.schedule-form label {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.schedule-form label.check {
+  display: block;
+}
+
+.schedule-form input:not([type="checkbox"]),
+.schedule-form textarea,
+.schedule-form select {
+  width: 100%;
+}
+
+.schedule-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.6rem;
+}
+
+.schedule-form .problem {
+  margin: 0;
+  color: var(--error);
 }

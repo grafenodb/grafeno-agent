@@ -15,7 +15,7 @@ import {
 } from "../skills/skills.js";
 import { PROVIDER_SECRET_ENV } from "../providers/index.js";
 import { SYSTEM_PROMPT } from "../agent/builtin-tools.js";
-import { ToolRegistry, type Approver, type Tool } from "../agent/tools.js";
+import { ToolRegistry, type Approver, type LiveWatcher, type Tool } from "../agent/tools.js";
 import type { Config } from "../config.js";
 import type { Embedder } from "../embed/types.js";
 import { detectProject, gitRef } from "../memory/project.js";
@@ -136,6 +136,8 @@ export interface SendOptions {
 export class AgentSession {
   /** Asked before a tool that needs permission runs; the interface sets it. */
   approve: Approver = () => false;
+  /** Who watches the agent's calls as they run (their output, their input); the interface sets it. */
+  live: LiveWatcher | undefined;
 
   /** This session's own permission mode, over the agent-wide one (/permissions). */
   #permissions: { mode: PermissionMode; subagents: boolean } | undefined;
@@ -451,6 +453,15 @@ export class AgentSession {
    * with it, given as data. Its model and effort start as the provider's own
    * ("Auto"), since another provider's models mean nothing to it.
    */
+  /**
+   * The project's other folders changed: the tools work in the new ones
+   * from the next message, and the model is told of them then.
+   */
+  async setFolders(folders: readonly string[]): Promise<void> {
+    this.workspace.setFolders(folders);
+    await this.#dropAgent();
+  }
+
   async setProvider(provider: Provider): Promise<void> {
     if (provider.id === this.provider.id) {
       this.#record.provider = provider.id;
@@ -613,7 +624,7 @@ export class AgentSession {
           ...(this.options.extraTools ?? []),
         ],
         (call, tool, decision) => this.#decide(call, tool, decision),
-        { redact: [config.agentKey] },
+        { redact: [config.agentKey], live: (call) => this.live?.(call) },
       ),
       // Long work goes on by itself past the step limit, up to ~10 rounds of 40 steps.
       limits: { maxSteps: CHAT_STEPS, continueRounds: CHAT_CONTINUE_ROUNDS },

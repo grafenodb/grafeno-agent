@@ -8,8 +8,13 @@ import { describeDeletion, namespaceDropper } from "../src/app/project-delete.js
 import { loadConfig, type Config } from "../src/config.js";
 import {
   addProject,
+  clearLeftovers,
   deleteProject,
   loadProjects,
+  ownProjectFolder,
+  projectLeftovers,
+  removeProject,
+  setProjectFolders,
   projectAt,
   projectFootprint,
   projectNamespace,
@@ -292,6 +297,89 @@ describe("deleting a project", () => {
       expect(deleted).toEqual(["shop"]);
       expect(messages).toEqual(["Deleted shop."]);
       app.unmount();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a project made again over an earlier one", () => {
+  it("finds what a project removed from the list left, and clears it to start afresh", async () => {
+    const dir = temp();
+    try {
+      const file = join(dir, "projects.json");
+      const where = {
+        file,
+        sessionsDir: join(dir, "sessions"),
+        dataDir: join(dir, "data"),
+        base: "ga",
+      };
+      addProject(undefined, "prueba", { file, create: true, git: false, base: "ga" });
+      const own = ownProjectFolder("prueba", file);
+      // Listed: nothing is left over, it is the project itself.
+      expect(projectLeftovers(undefined, "prueba", where)).toBeUndefined();
+      mkdirSync(join(where.sessionsDir, "prueba"), { recursive: true });
+      writeFileSync(join(where.sessionsDir, "prueba", "old.json"), "{}");
+      removeProject("prueba", file);
+      const left = projectLeftovers(undefined, "prueba", where);
+      expect(left).toMatchObject({ sessions: 1, runs: false, namespace: "ga--prueba", path: own });
+      // A name never used leaves nothing.
+      expect(projectLeftovers(undefined, "otro", where)).toMatchObject({ sessions: 0 });
+      const dropped: string[] = [];
+      if (!left) throw new Error("no leftovers");
+      expect(
+        await clearLeftovers(left, {
+          ...where,
+          dropNamespace: (ns) => {
+            dropped.push(ns);
+            return Promise.resolve(true);
+          },
+        }),
+      ).toEqual({ sessions: 1, runs: false, memory: true });
+      expect(dropped).toEqual(["ga--prueba"]);
+      expect(existsSync(join(where.sessionsDir, "prueba"))).toBe(false);
+      expect(projectLeftovers(undefined, "prueba", where)).toMatchObject({ sessions: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("deleting a project also deletes the conversations kept under its folder's name", async () => {
+    const dir = temp();
+    try {
+      const file = join(dir, "projects.json");
+      const sessionsDir = join(dir, "sessions");
+      addProject(join(dir, "shop-folder"), "Shop", { file, create: true, git: false, base: "ga" });
+      mkdirSync(join(sessionsDir, "shop-folder"), { recursive: true });
+      writeFileSync(join(sessionsDir, "shop-folder", "a.json"), "{}");
+      const result = await deleteProject("Shop", {
+        file,
+        sessionsDir,
+        dataDir: join(dir, "data"),
+        dropNamespace: () => Promise.resolve(true),
+      });
+      expect(result.sessions).toBe(1);
+      expect(existsSync(join(sessionsDir, "shop-folder"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("changes a project's other folders after it was made", () => {
+    const dir = temp();
+    try {
+      const file = join(dir, "projects.json");
+      const main = join(dir, "main");
+      const extra = join(dir, "extra");
+      mkdirSync(extra);
+      addProject(main, "main", { file, create: true, git: false, base: "ga" });
+      expect(setProjectFolders("MAIN", [extra, main, extra], file).folders).toEqual([extra]);
+      expect(loadProjects(file, "ga")[0]?.folders).toEqual([extra]);
+      expect(() => setProjectFolders("main", [join(dir, "nowhere")], file)).toThrow(
+        /does not exist/,
+      );
+      expect(setProjectFolders("main", [], file).folders).toBeUndefined();
+      expect(projectAt(extra, file)).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

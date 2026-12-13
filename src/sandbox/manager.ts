@@ -81,8 +81,16 @@ export interface Spawner {
       readonly env: Record<string, string | undefined>;
       /** The command line, to decide its network and profile (never stored). */
       readonly command: string;
+      /** Keep its standard input open for someone to write to (default: none). */
+      readonly stdin?: boolean;
     },
   ): Promise<Started>;
+  /**
+   * Whether its commands would start on the computer as they are, with no
+   * sandbox around them (none here, and none required): then a command may
+   * run in a terminal of its own instead.
+   */
+  bare?(): Promise<boolean>;
 }
 
 /** Starts commands on the computer, as before: said as such. */
@@ -93,7 +101,7 @@ export const HOST_SPAWNER: Spawner = {
       cwd: options.cwd,
       env: options.env,
       windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [options.stdin === true ? "pipe" : "ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
     return Promise.resolve({
@@ -341,7 +349,12 @@ export class SandboxManager {
   async start(
     record: SandboxRecord,
     argv: readonly [string, ...string[]],
-    options: { cwd: string; env: Record<string, string | undefined>; command: string },
+    options: {
+      cwd: string;
+      env: Record<string, string | undefined>;
+      command: string;
+      stdin?: boolean;
+    },
   ): Promise<Started> {
     const report = await this.report();
     const { policy, profile, network } = this.policy(record, options.command);
@@ -367,8 +380,8 @@ export class SandboxManager {
       windowsHide: true,
       stdio:
         wrapped.reportFd === undefined
-          ? ["ignore", "pipe", "pipe"]
-          : ["ignore", "pipe", "pipe", "pipe"],
+          ? [options.stdin === true ? "pipe" : "ignore", "pipe", "pipe"]
+          : [options.stdin === true ? "pipe" : "ignore", "pipe", "pipe", "pipe"],
       detached: true,
     });
     const set = this.#running.get(record.id) ?? new Set<ChildProcess>();
@@ -432,6 +445,7 @@ export class SandboxManager {
         record ??= make();
         return this.start(record, argv, options);
       },
+      bare: async () => this.mode !== "required" && !(await this.report()).available,
     };
   }
 }

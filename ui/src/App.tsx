@@ -9,12 +9,14 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { ApiError, get, pairFromAddress, post } from "./api.js";
 import { Memories } from "./Memories.js";
 import { FolderPicker } from "./Folders.js";
 import { Providers } from "./Providers.js";
 import { Runs, type Orchestrate } from "./Runs.js";
 import { Dashboard } from "./Dashboard.js";
+import { Schedules } from "./Schedules.js";
 import { PROBLEM_LABELS, useProviderChecks } from "./provider-checks.js";
 import { Icon, type IconName } from "./Icon.js";
 import { Markdown } from "./markdown.js";
@@ -35,6 +37,8 @@ const EVENTS = [
   "text",
   "tool_call",
   "tool_result",
+  "tool_output",
+  "tool_input",
   "turn_ended",
   "turn_failed",
   "approval",
@@ -55,6 +59,7 @@ const RUN_EVENTS = [
 const SECTIONS = [
   ["conversation", "Conversation"],
   ["runs", "Runs"],
+  ["schedules", "Scheduled"],
   ["providers", "Providers"],
   ["memory", "Memory"],
 ] as const;
@@ -219,6 +224,8 @@ interface Conversation {
 interface Project {
   readonly name: string;
   readonly path: string;
+  /** Other folders it works in. */
+  readonly folders?: readonly string[];
 }
 
 interface Changes {
@@ -235,6 +242,7 @@ interface Changes {
 const VIEW_ICONS: Record<(typeof SECTIONS)[number][0], IconName> = {
   conversation: "chat",
   runs: "runs",
+  schedules: "clock",
   providers: "providers",
   memory: "memory",
 };
@@ -366,6 +374,21 @@ function Shell(props: {
         {section === "runs" && (
           <main className="page">
             <Runs tick={runTick} act={act} request={orchestrate} />
+          </main>
+        )}
+        {section === "schedules" && (
+          <main className="page">
+            <Schedules
+              act={act}
+              open={(project, conversation) => {
+                void act(async () => {
+                  await post("/api/projects/select", { path: project });
+                  await post(`/api/sessions/${encodeURIComponent(conversation)}/resume`);
+                  await reload();
+                  setSection("conversation");
+                });
+              }}
+            />
           </main>
         )}
         {section === "providers" && (
@@ -516,6 +539,7 @@ function Sidebar(props: {
   const [deleteTarget, setDeleteTarget] = useState<Conversation | undefined>();
   const [removeTarget, setRemoveTarget] = useState<Project | undefined>();
   const [removeChats, setRemoveChats] = useState(false);
+  const [foldersTarget, setFoldersTarget] = useState<Project | undefined>();
   const [menu, setMenu] = useState<{
     x: number;
     y: number;
@@ -881,6 +905,12 @@ function Sidebar(props: {
                           },
                         },
                         {
+                          label: "Folders…",
+                          run: () => {
+                            setFoldersTarget(project);
+                          },
+                        },
+                        {
                           label: "Copy folder path",
                           run: () => {
                             void navigator.clipboard.writeText(project.path);
@@ -1036,19 +1066,24 @@ function Sidebar(props: {
           onClose={() => {
             setProjectForm(false);
           }}
-          onCreate={(name, folders) => {
-            void act(async () => {
-              // The first folder is the project's own; none: it gets one of its own.
-              const created = await post<{ project: Project }>("/api/projects/new", {
+          onCreate={async (name, folders, leftovers) => {
+            // The first folder is the project's own; none: it gets one of its own.
+            const created = await post<{ project: Project | null; leftovers?: Leftovers }>(
+              "/api/projects/new",
+              {
                 name,
                 ...(folders[0] ? { path: folders[0] } : {}),
                 folders: folders.slice(1),
-              });
-              await post("/api/projects/select", { path: created.project.path });
-              setProjectForm(false);
-              await reload();
-              show("conversation");
-            });
+                ...(leftovers ? { leftovers } : {}),
+              },
+            );
+            // An earlier project left things: the dialog asks what to do with them.
+            if (!created.project) return created.leftovers;
+            await post("/api/projects/select", { path: created.project.path });
+            setProjectForm(false);
+            await reload();
+            show("conversation");
+            return undefined;
           }}
         />
       )}
@@ -1071,7 +1106,11 @@ function Sidebar(props: {
       {removeTarget && (
         <ConfirmDialog
           title="Remove project from list?"
-          detail={`${removeTarget.name} will disappear from this list. Its folder, runs and Grafeno memory stay on this computer.`}
+          detail={
+            removeChats
+              ? `${removeTarget.name} is deleted for good: its conversations, its runs and its memory in Grafeno. Its folder stays on this computer.`
+              : `${removeTarget.name} will disappear from this list. Its folder, conversations, runs and Grafeno memory stay on this computer: a project made again with its name or folder can take them up.`
+          }
           confirmLabel="Remove"
           onClose={() => {
             setRemoveTarget(undefined);
@@ -1100,9 +1139,23 @@ function Sidebar(props: {
                 setRemoveChats(e.target.checked);
               }}
             />{" "}
-            Also delete its conversations
+            Delete it for good: its conversations, runs and memory too
           </label>
         </ConfirmDialog>
+      )}
+      {foldersTarget && (
+        <ProjectFoldersDialog
+          project={foldersTarget}
+          onClose={() => {
+            setFoldersTarget(undefined);
+          }}
+          onSave={async (folders) => {
+            await post("/api/projects/folders", { path: foldersTarget.path, folders });
+            setFoldersTarget(undefined);
+            window.dispatchEvent(new CustomEvent("projects-changed"));
+            await reload();
+          }}
+        />
       )}
     </nav>
   );
@@ -1201,20 +1254,132 @@ function NewConversationDialog(props: {
   );
 }
 
+/** A project's folders being chosen: the list, a typed path, and the folder picker. */
+function FolderChooser(props: {
+  folders: readonly string[];
+  onChange: (folders: readonly string[]) => void;
+  /** What the first is called ("Main" for a new project). */
+  first: string;
+  typed: string;
+  onTyped: (typed: string) => void;
+}) {
+  const { folders, onChange, typed, onTyped } = props;
+  const [picking, setPicking] = useState(false);
+  const add = (more: readonly string[]) => {
+    onChange([...folders, ...more.filter((f) => f !== "" && !folders.includes(f))]);
+  };
+  return (
+    <>
+      {folders.length > 0 && (
+        <ul className="chosen-folders" aria-label="The project's folders">
+          {folders.map((f, i) => (
+            <li key={f}>
+              <span className="muted">{i === 0 ? props.first : "Also"}</span>
+              <code>{f}</code>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={`Take off ${f}`}
+                onClick={() => {
+                  onChange(folders.filter((x) => x !== f));
+                }}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="folder-add">
+        <label>
+          <span className="hidden">Folder path</span>
+          <input
+            value={typed}
+            onChange={(event) => {
+              onTyped(event.target.value);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && typed.trim() !== "") {
+                event.preventDefault();
+                add([typed.trim()]);
+                onTyped("");
+              }
+            }}
+            placeholder="Type a folder path"
+          />
+        </label>
+        <button
+          type="button"
+          disabled={typed.trim() === ""}
+          onClick={() => {
+            add([typed.trim()]);
+            onTyped("");
+          }}
+        >
+          Add
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setPicking(true);
+          }}
+        >
+          Browse…
+        </button>
+      </div>
+      {/* Outside the dialog's form: the picker has a form of its own. */}
+      {picking &&
+        createPortal(
+          <FolderPicker
+            onClose={() => {
+              setPicking(false);
+            }}
+            onChoose={add}
+          />,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/** What an earlier project of the same name or folder left, as the server says it. */
+interface Leftovers {
+  readonly name: string;
+  readonly sessions: number;
+  readonly runs: boolean;
+}
+
 function ProjectDialog(props: {
   onClose: () => void;
-  onCreate: (name: string, folders: readonly string[]) => void;
+  /** Resolves to what an earlier project left, when the person must say what to do with it. */
+  onCreate: (
+    name: string,
+    folders: readonly string[],
+    leftovers?: "keep" | "clear",
+  ) => Promise<Leftovers | undefined>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [name, setName] = useState("");
   const [folders, setFolders] = useState<readonly string[]>([]);
   const [typed, setTyped] = useState("");
-  const [picking, setPicking] = useState(false);
+  const [left, setLeft] = useState<Leftovers | undefined>();
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
-  const add = (more: readonly string[]) => {
-    setFolders((list) => [...list, ...more.filter((f) => f !== "" && !list.includes(f))]);
+  const all = [...folders, ...(typed.trim() ? [typed.trim()] : [])];
+  const create = async (leftovers?: "keep" | "clear") => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      const asked = await props.onCreate(name.trim(), all, leftovers);
+      if (asked) setLeft(asked);
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <dialog
@@ -1229,100 +1394,145 @@ function ProjectDialog(props: {
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          props.onCreate(name.trim(), [...folders, ...(typed.trim() ? [typed.trim()] : [])]);
+          // Its own submit only, not the folder picker's.
+          if (event.target === event.currentTarget) void create();
         }}
       >
         <h2>New project</h2>
         <p>
           Its folders are optional: with none, it gets a folder of its own. The first is its main
-          one, created with Git if needed.
+          one, created with Git if needed. Folders can be added later too.
         </p>
         <label>
           Name
           <input
-            required={folders.length === 0 && typed.trim() === ""}
+            required={all.length === 0}
             maxLength={64}
             value={name}
             onChange={(event) => {
               setName(event.target.value);
+              setLeft(undefined);
             }}
             placeholder="Project name"
           />
         </label>
-        {folders.length > 0 && (
-          <ul className="chosen-folders" aria-label="The project's folders">
-            {folders.map((f, i) => (
-              <li key={f}>
-                <span className="muted">{i === 0 ? "Main" : "Also"}</span>
-                <code>{f}</code>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label={`Take off ${f}`}
-                  onClick={() => {
-                    setFolders((list) => list.filter((x) => x !== f));
-                  }}
-                >
-                  ×
-                </button>
-              </li>
-            ))}
-          </ul>
+        <FolderChooser
+          folders={folders}
+          onChange={(next) => {
+            setFolders(next);
+            setLeft(undefined);
+          }}
+          first="Main"
+          typed={typed}
+          onTyped={setTyped}
+        />
+        {left ? (
+          <div className="leftovers" role="alert">
+            <p>
+              A project named <strong>{left.name}</strong> was here before and left {left.sessions}{" "}
+              conversation{left.sessions === 1 ? "" : "s"}
+              {left.runs ? ", runs" : ""} and its memory. The new project can go on with them or
+              start from nothing.
+            </p>
+            <div className="buttons">
+              <button type="button" disabled={busy} onClick={() => void create("keep")}>
+                Go on with them
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={busy}
+                onClick={() => void create("clear")}
+              >
+                Start afresh (delete them)
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {problem && (
+          <p className="problem" role="alert">
+            {problem}
+          </p>
         )}
-        <div className="folder-add">
-          <label>
-            <span className="hidden">Folder path</span>
-            <input
-              value={typed}
-              onChange={(event) => {
-                setTyped(event.target.value);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && typed.trim() !== "") {
-                  event.preventDefault();
-                  add([typed.trim()]);
-                  setTyped("");
-                }
-              }}
-              placeholder="Type a folder path (optional)"
-            />
-          </label>
-          <button
-            type="button"
-            disabled={typed.trim() === ""}
-            onClick={() => {
-              add([typed.trim()]);
-              setTyped("");
-            }}
-          >
-            Add
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPicking(true);
-            }}
-          >
-            Browse…
-          </button>
-        </div>
         <div className="buttons">
           <button type="button" onClick={() => dialog.current?.close()}>
             Cancel
           </button>
-          <button type="submit" className="primary">
-            Create project
+          {!left && (
+            <button type="submit" className="primary" disabled={busy}>
+              Create project
+            </button>
+          )}
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+/** The folders of a project already made: others added or taken off (its main one stays). */
+function ProjectFoldersDialog(props: {
+  project: Project;
+  onClose: () => void;
+  onSave: (folders: readonly string[]) => Promise<void>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [folders, setFolders] = useState<readonly string[]>(props.project.folders ?? []);
+  const [typed, setTyped] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="project-dialog"
+      aria-label={`Folders of ${props.project.name}`}
+      onClose={(event) => {
+        if (event.target === event.currentTarget) props.onClose();
+      }}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (event.target !== event.currentTarget) return;
+          setBusy(true);
+          setProblem(null);
+          const all = [...folders, ...(typed.trim() ? [typed.trim()] : [])];
+          props.onSave(all).catch((error: unknown) => {
+            setProblem(error instanceof Error ? error.message : String(error));
+            setBusy(false);
+          });
+        }}
+      >
+        <h2>Folders of {props.project.name}</h2>
+        <p>
+          Main folder: <code>{props.project.path}</code>
+        </p>
+        <p className="muted">
+          The agent also works in these, named by their whole path, with the same rules.
+        </p>
+        <FolderChooser
+          folders={folders}
+          onChange={setFolders}
+          first="Also"
+          typed={typed}
+          onTyped={setTyped}
+        />
+        {problem && (
+          <p className="problem" role="alert">
+            {problem}
+          </p>
+        )}
+        <div className="buttons">
+          <button type="button" onClick={() => dialog.current?.close()}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={busy}>
+            Save folders
           </button>
         </div>
       </form>
-      {picking && (
-        <FolderPicker
-          onClose={() => {
-            setPicking(false);
-          }}
-          onChoose={add}
-        />
-      )}
     </dialog>
   );
 }
@@ -1621,7 +1831,7 @@ function Message({ item }: { item: Item }) {
     case "tool":
       return (
         <li className={`tool${item.failed ? " failed" : ""}`}>
-          <details>
+          <details open={item.pending && (item.live !== undefined || item.input === true)}>
             <summary>
               <span className="state">
                 {item.pending ? "Running" : item.failed ? "Failed" : "Done"}
@@ -1629,12 +1839,107 @@ function Message({ item }: { item: Item }) {
               {item.action}
             </summary>
             {item.result !== undefined && <pre>{item.result}</pre>}
+            {item.pending && item.live !== undefined && <LiveOutput text={item.live} />}
+            {item.pending && item.input === true && item.call !== undefined && (
+              <CommandInput call={item.call} />
+            )}
           </details>
         </li>
       );
     case "notice":
       return <li className={`notice ${item.tone}`}>{item.text}</li>;
   }
+}
+
+/** A command's output as it comes, kept scrolled to its end unless the person scrolls up. */
+function LiveOutput(props: { text: string }) {
+  const box = useRef<HTMLPreElement>(null);
+  const atEnd = useRef(true);
+  useEffect(() => {
+    const element = box.current;
+    if (element && atEnd.current) element.scrollTop = element.scrollHeight;
+  }, [props.text]);
+  return (
+    <pre
+      ref={box}
+      className="tool-live"
+      aria-live="off"
+      aria-label="Output so far"
+      onScroll={(event) => {
+        const element = event.currentTarget;
+        atEnd.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+      }}
+    >
+      {props.text}
+    </pre>
+  );
+}
+
+/**
+ * Writing to a running command: an answer to what it asks (a line, sent
+ * with Enter), or the end of its input. What is written is not shown to the
+ * model, and the box can hide it (a passphrase).
+ */
+function CommandInput(props: { call: string }) {
+  const [text, setText] = useState("");
+  const [hidden, setHidden] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const write = async (body: { text: string } | { end: true }) => {
+    try {
+      await post(`/api/input/${encodeURIComponent(props.call)}`, body);
+      setProblem(null);
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : String(error));
+    }
+  };
+  return (
+    <form
+      className="command-input"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const line = text;
+        setText("");
+        void write({ text: `${line}\n` });
+      }}
+    >
+      <label>
+        <input
+          aria-label="Answer the command"
+          type={hidden ? "password" : "text"}
+          value={text}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="Answer the command (Enter sends the line)"
+          onChange={(event) => {
+            setText(event.target.value);
+          }}
+        />
+      </label>
+      <label className="hide-input">
+        <input
+          type="checkbox"
+          checked={hidden}
+          onChange={(event) => {
+            setHidden(event.target.checked);
+          }}
+        />{" "}
+        Hide
+      </label>
+      <button type="submit">Send</button>
+      <button
+        type="button"
+        title="Close its input: the command reads the end of it"
+        onClick={() => void write({ end: true })}
+      >
+        End input
+      </button>
+      {problem && (
+        <p className="problem" role="alert">
+          {problem}
+        </p>
+      )}
+    </form>
+  );
 }
 
 function ApprovalCard(props: {

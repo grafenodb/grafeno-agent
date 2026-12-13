@@ -47,11 +47,19 @@ export function forbiddenReason(relativePath: string): string | undefined {
 export class Workspace {
   readonly root: string;
   /** The project's other folders: named by their absolute path, with the same rules. */
-  readonly folders: readonly string[];
+  get folders(): readonly string[] {
+    return this.#folders;
+  }
+  #folders: readonly string[] = [];
 
   constructor(root: string, folders: readonly string[] = []) {
     this.root = resolve(root);
-    this.folders = folders.map((f) => resolve(f)).filter((f) => f !== this.root);
+    this.setFolders(folders);
+  }
+
+  /** Changes the other folders (the project's list was changed); the main one stays. */
+  setFolders(folders: readonly string[]): void {
+    this.#folders = [...new Set(folders.map((f) => resolve(f)))].filter((f) => f !== this.root);
   }
 
   /** Where a path is: the main folder (relative to it) or another, by its absolute path. */

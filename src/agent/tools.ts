@@ -11,7 +11,31 @@ import { validate } from "./validate.js";
 /** What a tool sees when it runs. */
 export interface ToolContext {
   readonly signal: AbortSignal;
+  /** Output as it comes, for someone watching the call live; absent when nobody is. */
+  readonly output?: (chunk: string) => void;
+  /**
+   * Hands the watcher a way to write to what the call runs (its standard
+   * input), then `undefined` when that ends. Absent when nobody watches: then
+   * the call gets no input at all.
+   */
+  readonly stdin?: (writer: StdinWriter | undefined) => void;
 }
+
+/** Writing to a running command's standard input. */
+export interface StdinWriter {
+  write(text: string): void;
+  /** Closes it: the command reads the end of its input. */
+  end(): void;
+}
+
+/** Someone watching one call as it runs: told its output, given its input. */
+export interface LiveCall {
+  output(chunk: string): void;
+  stdin(writer: StdinWriter | undefined): void;
+}
+
+/** Asked at each call whether someone watches it live (the web does). */
+export type LiveWatcher = (call: ToolCall) => LiveCall | undefined;
 
 /**
  * What may happen with one call:
@@ -66,6 +90,8 @@ export interface ToolRegistryOptions {
    * cut their own output sooner (commands, files) are not changed.
    */
   readonly maxResultChars?: number;
+  /** Who watches calls as they run, with the same secrets kept out. */
+  readonly live?: LiveWatcher;
 }
 
 /** The default cap on any tool's result. */
@@ -88,6 +114,7 @@ export class ToolRegistry implements ToolHost {
   readonly #tools = new Map<string, Tool>();
   readonly #redact: readonly string[];
   readonly #maxResult: number;
+  readonly #live: LiveWatcher | undefined;
 
   constructor(
     tools: readonly Tool[] = [],
@@ -96,6 +123,7 @@ export class ToolRegistry implements ToolHost {
   ) {
     this.#redact = (options.redact ?? []).filter((secret) => secret.length >= 8);
     this.#maxResult = options.maxResultChars ?? MAX_RESULT_CHARS;
+    this.#live = options.live;
     for (const tool of tools) this.add(tool);
   }
 
@@ -150,7 +178,19 @@ export class ToolRegistry implements ToolHost {
 
     if (signal.aborted) return { content: "The turn was cancelled.", isError: true };
     try {
-      const reply = await tool.run(call.input, { signal });
+      const watch = this.#live?.(call);
+      const reply = await tool.run(
+        call.input,
+        watch
+          ? {
+              signal,
+              output: this.#stream(watch),
+              stdin: (writer) => {
+                watch.stdin(writer);
+              },
+            }
+          : { signal },
+      );
       if (typeof reply === "string") return { content: this.#clean(reply) };
       return {
         content: this.#clean(reply.text),
@@ -162,13 +202,47 @@ export class ToolRegistry implements ToolHost {
     }
   }
 
-  #clean(text: string): string {
+  /**
+   * Live output with the secrets out. A chunk may end in the first part of
+   * a secret, so that part waits for the next chunk before it is shown.
+   */
+  #stream(watch: LiveCall): (chunk: string) => void {
+    let held = "";
+    return (chunk) => {
+      const text = held + chunk;
+      const keep = secretStart(text, this.#redact);
+      held = text.slice(text.length - keep);
+      const ready = text.slice(0, text.length - keep);
+      if (ready !== "") watch.output(this.#redacted(ready));
+    };
+  }
+
+  #redacted(text: string): string {
     let clean = text;
     for (const secret of this.#redact) clean = clean.split(secret).join("[secret removed]");
+    return clean;
+  }
+
+  #clean(text: string): string {
+    let clean = this.#redacted(text);
     if (clean.length > this.#maxResult) {
       const half = Math.floor(this.#maxResult / 2);
       clean = `${clean.slice(0, half)}\n... (${String(clean.length - this.#maxResult)} characters left out: ask for less) ...\n${clean.slice(-half)}`;
     }
     return clean;
   }
+}
+
+/** How many characters at the end of `text` could be the start of a secret. */
+export function secretStart(text: string, secrets: readonly string[]): number {
+  let longest = 0;
+  for (const secret of secrets) {
+    for (let length = Math.min(secret.length - 1, text.length); length > longest; length--) {
+      if (secret.startsWith(text.slice(text.length - length))) {
+        longest = length;
+        break;
+      }
+    }
+  }
+  return longest;
 }

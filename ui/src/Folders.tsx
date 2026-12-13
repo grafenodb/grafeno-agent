@@ -50,6 +50,8 @@ export function FolderPicker(props: {
         className="folder-path"
         onSubmit={(e) => {
           e.preventDefault();
+          // Not on to the dialog that opened this one (React passes events through portals).
+          e.stopPropagation();
           go(typed.trim());
         }}
       >
@@ -80,19 +82,6 @@ export function FolderPicker(props: {
         <p role="status">Reading…</p>
       ) : (
         <ul className="folder-list" aria-label={`Folders in ${listing.path}`}>
-          {listing.parent !== null && (
-            <li>
-              <button
-                type="button"
-                className="folder-open"
-                onClick={() => {
-                  if (listing.parent !== null) go(listing.parent);
-                }}
-              >
-                ↑ Up
-              </button>
-            </li>
-          )}
           <li className="folder-here">
             <label>
               <input
@@ -101,10 +90,24 @@ export function FolderPicker(props: {
                 onChange={() => {
                   tick(listing.path);
                 }}
-              />{" "}
-              This folder
+              />
+              This folder <code title={listing.path}>{listing.path}</code>
             </label>
           </li>
+          {listing.parent !== null && (
+            <li>
+              <span className="check-space" aria-hidden="true" />
+              <button
+                type="button"
+                className="folder-open"
+                onClick={() => {
+                  if (listing.parent !== null) go(listing.parent);
+                }}
+              >
+                <span className="name">↑ Up</span>
+              </button>
+            </li>
+          )}
           {listing.problem && <li className="muted">{listing.problem}</li>}
           {listing.folders.map((f) => (
             <li key={f.path}>
@@ -119,18 +122,23 @@ export function FolderPicker(props: {
               <button
                 type="button"
                 className="folder-open"
+                title={`Open ${f.name}`}
                 onClick={() => {
                   go(f.path);
                 }}
               >
-                {f.name}
+                <span className="folder-icon" aria-hidden="true" />
+                <span className="name">{f.name}</span>
+                <span className="chevron-right" aria-hidden="true">
+                  ›
+                </span>
               </button>
             </li>
           ))}
         </ul>
       )}
       {ticked.length > 0 && (
-        <p className="muted" aria-live="polite">
+        <p className="muted folder-chosen" aria-live="polite">
           {ticked.length} chosen: {ticked.join(", ")}
         </p>
       )}

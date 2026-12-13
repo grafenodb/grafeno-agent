@@ -189,6 +189,35 @@ starts only when the user says so.
     `POST /api/approvals/<id>` `{allow}`, answered once. A cancelled turn
     answers no to what it waited on. A run's questions (its policy) come
     the same way.
+  - **Projects:** `POST /api/projects/new` `{name?, path?, folders?, leftovers?}`:
+    when a project removed before (not deleted) left conversations or runs
+    under that name or folder, it answers `{project: null, leftovers}` and
+    makes nothing until it is sent again with `leftovers: "keep"` or
+    `"clear"` (its memory, conversations and runs dropped first).
+    `POST /api/projects/remove` `{path, conversations?}`: with
+    `conversations: true` the project is deleted for good, its memory too.
+    `POST /api/projects/folders` `{path, folders}` sets its other folders.
+  - **Scheduled tasks:** `GET /api/schedules` (each with its `next` run
+    and how the `last` went), `POST /api/schedules`
+    `{name, prompt, when, project?, provider?, changes?}` (`when`: five
+    cron fields or `@hourly`, `@daily`, `@weekly`), `POST
+/api/schedules/<id>` to change one (`enabled`, …), `.../run` to run it
+    now, `.../delete`. They run while the server is up, one at a time, as
+    `schedule_started` and `schedule_ended` events; a missed run runs once
+    at the next start. A task runs in a session of its own, with no one
+    to approve: what would be asked is refused unless `changes` is true.
+  - **Commands as they run:** a command's output comes as `tool_output`
+    events a few times a second (with the agent's secrets kept out, even
+    one split between two chunks). They are not kept for a browser that
+    comes back. While someone watches, the command's standard input stays
+    open (`tool_input` `{open}`): `POST /api/input/<call>` `{text}` writes
+    a line, `{end: true}` closes it. The model is told only that the user
+    wrote to it, never what. The page can hide what is typed (a
+    passphrase). With node-pty (an optional dependency) and no sandbox, a
+    watched command runs in a pseudo-terminal, so programs that ask only a
+    terminal (bash's `read -p`, installers) show their question; its
+    escapes are taken out, and what is typed reaches the model only where
+    the command echoes it. `AGENT_PTY=off` keeps plain pipes.
   - **Runs:** `GET /api/runs`, `GET /api/runs/<id>` (tasks and the report
     the command line prints); `POST /api/runs/plan` `{request, settings?}`
     returns the plan and nothing runs; `POST /api/runs/plan/<plan>/start`

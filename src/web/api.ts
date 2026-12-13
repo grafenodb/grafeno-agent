@@ -8,6 +8,8 @@ import { describeCall, type AgentSession } from "../app/session.js";
 import { detectProject } from "../memory/project.js";
 import type { GraphEngram, MemoryGraph } from "../app/memory-graph.js";
 import { isPermissionMode } from "../agent/permissions.js";
+import type { LiveCall, StdinWriter } from "../agent/tools.js";
+import type { ToolCall } from "../model/index.js";
 import { ModelError } from "../model/index.js";
 import { controlRun } from "../orchestrator/control.js";
 import type { Orchestrator, OrchestratorOptions } from "../orchestrator/orchestrator.js";
@@ -17,7 +19,8 @@ import { describeReplan, type ReplanProposal } from "../orchestrator/replan.js";
 import type { Route } from "../orchestrator/router.js";
 import { liveness } from "../orchestrator/supervisor.js";
 import { describeReport } from "../orchestrator/telemetry.js";
-import type { ProjectEntry } from "../projects.js";
+import type { ProjectEntry, ProjectLeftovers } from "../projects.js";
+import { isDue, nextOf, type Schedule, type ScheduleStore } from "../schedules.js";
 import type { Provider } from "../providers/types.js";
 
 /**
@@ -110,6 +113,8 @@ export interface WebApiOptions {
    * shared namespace). Without it, the folder the server started in.
    */
   readonly home?: string;
+  /** Scheduled tasks: kept here, run by `tick` (the server calls it every half minute). */
+  readonly schedules?: ScheduleStore;
   /**
    * A memory's graph, and a memory's engrams: a project's (by its folder) or,
    * with null, the one outside projects. Only reads.
@@ -130,6 +135,13 @@ export interface WebApiOptions {
     /** No path: a folder of its own; `folders`: others it also works in. */
     add(path: string | undefined, name?: string, folders?: readonly string[]): ProjectEntry;
     remove?(name: string): boolean;
+    /** Deletes it for good: off the list, its memory, conversations and runs (its folder stays). */
+    delete?(name: string): Promise<{ sessions: number }>;
+    /** What a removed project of this name or folder left, that a new one would take up. */
+    leftovers?(path: string | undefined, name?: string): ProjectLeftovers | undefined;
+    clearLeftovers?(left: ProjectLeftovers): Promise<void>;
+    /** Sets the other folders of a listed project. */
+    setFolders?(name: string, folders: readonly string[]): ProjectEntry;
   };
   readonly mode?: {
     read(): {
@@ -215,11 +227,14 @@ export class WebApi {
     };
   }
 
-  #publish(type: string, data: Record<string, unknown>): void {
+  /** `passing`: seen by who is connected, not kept for one that comes back (live output). */
+  #publish(type: string, data: Record<string, unknown>, passing = false): void {
     const event: WebEvent = { id: ++this.#seq, type, data };
-    this.#backlog.push(event);
-    const keep = this.#options.backlog ?? 500;
-    if (this.#backlog.length > keep) this.#backlog.splice(0, this.#backlog.length - keep);
+    if (!passing) {
+      this.#backlog.push(event);
+      const keep = this.#options.backlog ?? 500;
+      if (this.#backlog.length > keep) this.#backlog.splice(0, this.#backlog.length - keep);
+    }
     for (const listener of this.#listeners) {
       try {
         listener(event);
@@ -258,9 +273,16 @@ export class WebApi {
   // ---- chat ---------------------------------------------------------------
 
   async #chat(): Promise<AgentSession> {
-    this.#session ??= this.#options
-      .session(this.#projectPath ?? this.#options.home)
-      .then((session) => this.#attach(session));
+    if (!this.#session) {
+      const started = this.#options
+        .session(this.#projectPath ?? this.#options.home)
+        .then((session) => this.#attach(session));
+      // A session that could not start (Grafeno down, say) is tried again at the next request.
+      started.catch(() => {
+        if (this.#session === started) this.#session = undefined;
+      });
+      this.#session = started;
+    }
     return this.#session;
   }
 
@@ -282,7 +304,64 @@ export class WebApi {
     this.#session = Promise.resolve(next);
   }
 
+  /** Commands of the open turn being watched: their output not sent yet, and their input. */
+  readonly #live = new Map<
+    string,
+    { turn: string; pending: string; timer?: NodeJS.Timeout | undefined; stdin?: StdinWriter }
+  >();
+
+  /** Output sent a few times a second, not at every chunk. */
+  #flush(call: string): void {
+    const live = this.#live.get(call);
+    if (!live) return;
+    clearTimeout(live.timer);
+    live.timer = undefined;
+    if (live.pending === "") return;
+    const text = live.pending;
+    live.pending = "";
+    this.#publish("tool_output", { turn: live.turn, call, text }, true);
+  }
+
+  #watch(call: ToolCall): LiveCall | undefined {
+    const turn = this.#turn?.id;
+    if (turn === undefined) return undefined;
+    const live: {
+      turn: string;
+      pending: string;
+      timer?: NodeJS.Timeout | undefined;
+      stdin?: StdinWriter;
+    } = {
+      turn,
+      pending: "",
+    };
+    this.#live.set(call.id, live);
+    return {
+      output: (chunk) => {
+        live.pending += chunk;
+        live.timer ??= setTimeout(() => {
+          this.#flush(call.id);
+        }, 150);
+      },
+      stdin: (writer) => {
+        if (writer) live.stdin = writer;
+        else delete live.stdin;
+        this.#flush(call.id);
+        this.#publish("tool_input", { turn, call: call.id, open: writer !== undefined });
+      },
+    };
+  }
+
+  /** A turn over: what it watched is gone. */
+  #endLive(turn: string): void {
+    for (const [call, live] of this.#live) {
+      if (live.turn !== turn) continue;
+      this.#flush(call);
+      this.#live.delete(call);
+    }
+  }
+
   #attach(session: AgentSession): AgentSession {
+    session.live = (call) => this.#watch(call);
     session.approve = (call, tool, decision) => {
       const detail = tool.describe?.(call.input);
       return this.#ask(
@@ -361,6 +440,8 @@ export class WebApi {
               action: describeCall(event.call),
             });
           } else if (event.type === "tool_result") {
+            this.#flush(event.callId);
+            this.#live.delete(event.callId);
             this.#publish("tool_result", {
               turn: id,
               call: event.callId,
@@ -378,12 +459,14 @@ export class WebApi {
       })
       .then(
         (turn) => {
+          this.#endLive(id);
           this.#publish("turn_ended", { turn: id, text: turn.result.text });
         },
         (error: unknown) => {
           const cancelled =
             controller.signal.aborted ||
             (error instanceof ModelError && error.kind === "cancelled");
+          this.#endLive(id);
           this.#publish("turn_failed", {
             turn: id,
             cancelled,
@@ -623,6 +706,91 @@ export class WebApi {
     return this.#drive(held.runId, held.orchestrator);
   }
 
+  // ---- scheduled tasks ----------------------------------------------------
+
+  /** The task running now, if one is: one at a time. */
+  #scheduled: string | undefined;
+
+  /** Runs the scheduled tasks whose time came (a missed one once). Called on a timer. */
+  async tick(now = new Date()): Promise<void> {
+    const store = this.#options.schedules;
+    if (!store || this.#scheduled) return;
+    for (const schedule of store.list()) {
+      if (isDue(schedule, now)) await this.#runSchedule(schedule, now);
+    }
+  }
+
+  /** Runs the tasks on a timer; returns how to stop. */
+  startSchedules(every = 30_000): () => void {
+    const timer = setInterval(() => {
+      void this.tick().catch(() => undefined);
+    }, every);
+    timer.unref();
+    void this.tick().catch(() => undefined);
+    return () => {
+      clearInterval(timer);
+    };
+  }
+
+  /**
+   * One task, in a session of its own (the page's conversation is left as it
+   * is): nobody is there to answer, so what would be asked is refused,
+   * unless the task may change things by itself.
+   */
+  async #runSchedule(schedule: Schedule, now: Date): Promise<void> {
+    const store = this.#options.schedules;
+    if (!store) return;
+    this.#scheduled = schedule.id;
+    // Noted first, so a task that fails or takes long is not started again.
+    store.ran(schedule.id, now);
+    this.#publish("schedule_started", { id: schedule.id, name: schedule.name });
+    let session: AgentSession | undefined;
+    let result: { ok: boolean; text: string; conversation?: string };
+    const controller = new AbortController();
+    const limit = setTimeout(() => {
+      controller.abort();
+    }, 30 * 60_000);
+    try {
+      session = await this.#options.session(schedule.project ?? this.#options.home);
+      session.approve = () => false;
+      if (schedule.provider) {
+        const provider = this.#options.mode?.providerFor?.(schedule.provider);
+        if (!provider) throw new Error(`${schedule.provider} is switched off or not ready.`);
+        await session.setProvider(provider);
+      }
+      if (schedule.changes) session.setUnattended(true);
+      const turn = await session.send(
+        `Scheduled task "${schedule.name}". Nobody is watching: do it, then say briefly what was done and how it went.\n\n${schedule.prompt}`,
+        { signal: controller.signal },
+      );
+      result = {
+        ok: true,
+        text: turn.result.text.slice(0, 2000),
+        conversation: session.conversation.id,
+      };
+    } catch (error) {
+      result = {
+        ok: false,
+        text: error instanceof Error ? error.message : String(error),
+        ...(session ? { conversation: session.conversation.id } : {}),
+      };
+    } finally {
+      clearTimeout(limit);
+      await session?.close().catch(() => undefined);
+      this.#scheduled = undefined;
+    }
+    store.ran(schedule.id, now, { at: new Date().toISOString(), ...result });
+    this.#publish("schedule_ended", { id: schedule.id, name: schedule.name, ok: result.ok });
+  }
+
+  #scheduleView(schedule: Schedule): Record<string, unknown> {
+    return {
+      ...schedule,
+      next: schedule.enabled ? (nextOf(schedule)?.toISOString() ?? null) : null,
+      running: this.#scheduled === schedule.id,
+    };
+  }
+
   // ---- routing ------------------------------------------------------------
 
   /** Answers one request of a paired browser. `body` is the parsed JSON of a change. */
@@ -648,6 +816,46 @@ export class WebApi {
           return ok({ cancelled: true });
         }
         break;
+      case "input":
+        // Written to a running command's input: an answer to what it asks, or its end.
+        if (!reading && b && !c) {
+          const stdin = this.#live.get(b)?.stdin;
+          if (!stdin) return fail(404, "That command is not waiting for input.");
+          if (body.end === true) {
+            stdin.end();
+            return ok({ ended: true });
+          }
+          if (typeof body.text !== "string" || body.text.length > 10_000)
+            return fail(400, 'Send {"text": "…"} (a line, newline included) or {"end": true}.');
+          stdin.write(body.text);
+          return ok({ written: true });
+        }
+        break;
+      case "schedules": {
+        const store = this.#options.schedules;
+        if (!store) break;
+        if (reading && !b) return ok({ schedules: store.list().map((s) => this.#scheduleView(s)) });
+        try {
+          if (!reading && !b) return ok({ schedule: this.#scheduleView(store.add(body)) });
+          if (!reading && b && !c) {
+            return ok({ schedule: this.#scheduleView(store.update(b, body)) });
+          }
+        } catch (error) {
+          return fail(400, error instanceof Error ? error.message : String(error));
+        }
+        if (!reading && b && c === "delete" && !d) {
+          if (this.#scheduled === b) return fail(409, "It is running: wait for it to end.");
+          return store.remove(b) ? ok({ deleted: true }) : fail(404, "No such scheduled task.");
+        }
+        if (!reading && b && c === "run" && !d) {
+          const schedule = store.get(b);
+          if (!schedule) return fail(404, "No such scheduled task.");
+          if (this.#scheduled) return fail(409, "A scheduled task is running: wait for it.");
+          void this.#runSchedule(schedule, new Date());
+          return ok({ started: true });
+        }
+        break;
+      }
       case "approvals":
         if (reading && !b) return ok({ approvals: this.approvals() });
         if (!reading && b && !c) {
@@ -752,6 +960,28 @@ export class WebApi {
             typeof body.name === "string" && body.name.trim() !== "" ? body.name : undefined;
           if (path === undefined && name === undefined)
             return fail(400, "Name the project, or choose its folder.");
+          // An earlier project of this name or folder left conversations or runs: the person
+          // says whether the new one goes on with them (and its memory) or starts afresh.
+          const left = projects.leftovers?.(path as string | undefined, name);
+          if (left) {
+            if (body.leftovers === "clear") {
+              try {
+                await projects.clearLeftovers?.(left);
+              } catch (error) {
+                return fail(
+                  502,
+                  `Could not clear what the earlier project left: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              }
+            } else if (body.leftovers !== "keep") {
+              // Not made yet: the answer is a question, not a failure.
+              return ok({
+                project: null,
+                problem: `An earlier project ${left.name} left ${String(left.sessions)} conversation${left.sessions === 1 ? "" : "s"}${left.runs ? " and runs" : ""}, and its memory.`,
+                leftovers: { sessions: left.sessions, runs: left.runs, name: left.name },
+              });
+            }
+          }
           try {
             return ok({
               project: projects.add(path as string | undefined, name, folders as string[]),
@@ -759,6 +989,30 @@ export class WebApi {
           } catch (error) {
             return fail(400, error instanceof Error ? error.message : String(error));
           }
+        }
+        if (!reading && b === "folders" && !c) {
+          // The other folders of a project already made: added or taken out.
+          const target = projects.list().find((p) => p.path === body.path);
+          if (!target) return fail(404, "That project is not in the project list.");
+          if (!projects.setFolders) return fail(404, "Folders cannot be changed here.");
+          const folders = body.folders;
+          if (!Array.isArray(folders) || folders.length > 20)
+            return fail(400, 'Send {"path", "folders": [up to 20 folders]}.');
+          for (const folder of folders as unknown[]) {
+            const why = localFolderProblem(folder);
+            if (why) return fail(400, why);
+          }
+          let changed: ProjectEntry;
+          try {
+            changed = projects.setFolders(target.name, folders as string[]);
+          } catch (error) {
+            return fail(400, error instanceof Error ? error.message : String(error));
+          }
+          // Open now: its tools take the new folders at once.
+          const session = await this.#chat();
+          if (session.memory.project.path === target.path)
+            await session.setFolders(changed.folders ?? []);
+          return ok({ project: changed });
         }
         if (!reading && b === "select" && !c) {
           // null: back to the conversations outside any project.
@@ -783,11 +1037,24 @@ export class WebApi {
           if (open && this.#options.home !== undefined) await this.#switchTo(undefined);
           else if (open)
             return fail(409, "Open another project before removing this one from the list.");
+          let deleted = 0;
+          if (body.conversations === true) {
+            // For good: its memory too, so a project made later with its name starts afresh.
+            if (projects.delete) {
+              try {
+                deleted = (await projects.delete(target.name)).sessions;
+              } catch (error) {
+                return fail(
+                  502,
+                  `Its memory could not be dropped, so nothing was deleted: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              }
+              return ok({ removed: true, conversations: deleted, switched: open });
+            }
+            for (const saved of store.list(name)) if (store.remove(name, saved.id)) deleted++;
+          }
           if (!projects.remove?.(target.name))
             return fail(409, "Could not remove the project from the list.");
-          let deleted = 0;
-          if (body.conversations === true)
-            for (const saved of store.list(name)) if (store.remove(name, saved.id)) deleted++;
           return ok({ removed: true, conversations: deleted, switched: open });
         }
         break;

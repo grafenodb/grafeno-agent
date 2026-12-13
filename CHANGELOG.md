@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **Scheduled tasks.** A page of the web (Scheduled) keeps tasks for the
+  agent to do by itself at set times: every hour, every day, Monday to
+  Friday, once a week or any cron expression, in a project or outside
+  any, with the chat's agent or another. The web server runs them while it
+  is up, one at a time, each in a conversation of its own; one missed
+  while it was off runs once when it starts again. Nobody is there to say
+  yes, so what would be asked is refused unless the task may change files
+  and run commands by itself. Kept in `schedules.json` beside the settings.
+- **Commands in a real terminal.** A command watched from the web runs in
+  a pseudo-terminal (node-pty, an optional dependency with builds for
+  Windows and macOS): programs that ask only a terminal (bash's `read -p`,
+  installers) show their question, colors and progress bars are cleaned
+  up. In a sandbox, without node-pty, or with `AGENT_PTY=off`, commands
+  keep plain pipes as before.
+- The web server tries again to open its session when an earlier try
+  failed (Grafeno down), instead of failing every request until restarted.
+- **Projects made again, and their folders later.** Removing a project
+  from the list keeps its conversations, runs and memory; deleting it for
+  good (a box in the same dialog) drops them all. A project made with the
+  name or folder of one removed before asks whether to go on with what it
+  left or start afresh. A project's other folders can be changed after it
+  was made (Folders… in its menu); the open one's tools take them at once.
+- The folder picker is laid out properly (checkboxes no longer stretched),
+  and a project's conversations have room between them in the sidebar.
+- **Commands live in the web.** A command the agent runs shows its output
+  as it comes, and while it runs the page can answer what it asks (a
+  line, hidden if it is a passphrase) or close its input. What is typed
+  never reaches the model. With nobody watching, commands get no input,
+  as before.
 - **Projects with several folders, or none.** A project may be made with
   only a name (it gets a folder of its own) or with several folders,
   typed or chosen in a folder picker; the agent's tools work in all of

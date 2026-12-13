@@ -16,6 +16,7 @@ const PATHS = {
   down: "M5 8l5 5 5-5",
   send: "M10 16V5 M5 10l5-5 5 5",
   stop: "M6 6h8v8H6z",
+  clock: "M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M10 6v4l3 2",
 } as const;
 
 export type IconName = keyof typeof PATHS;

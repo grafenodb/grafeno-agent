@@ -30,6 +30,12 @@ export type Item =
       readonly result?: string;
       readonly failed: boolean;
       readonly pending: boolean;
+      /** The call's id, while it runs (to write to its input). */
+      readonly call?: string;
+      /** Its output so far, while it runs (the end of it, when long). */
+      readonly live?: string;
+      /** It reads its input: the person may write to it. */
+      readonly input?: boolean;
     }
   | {
       readonly kind: "notice";
@@ -130,6 +136,9 @@ export function fromState(state: ServerState): View {
   };
 }
 
+/** How much of a running command's output the page keeps: its end. */
+export const LIVE_KEPT = 20_000;
+
 /** The view after one event from the server. */
 export function apply(view: View, event: ServerEvent): View {
   if (event.id <= view.lastEvent) return view;
@@ -177,6 +186,7 @@ export function apply(view: View, event: ServerEvent): View {
             action: text(d.action),
             failed: false,
             pending: true,
+            call: text(d.call),
           },
         ],
       };
@@ -186,9 +196,29 @@ export function apply(view: View, event: ServerEvent): View {
         ...next,
         items: view.items.map((item) =>
           item.kind === "tool" && item.key === key
-            ? { ...item, result: text(d.content), failed: d.error === true, pending: false }
+            ? {
+                kind: "tool",
+                key: item.key,
+                action: item.action,
+                result: text(d.content),
+                failed: d.error === true,
+                pending: false,
+              }
             : item,
         ),
+      };
+    }
+    case "tool_output":
+    case "tool_input": {
+      const key = `${turn}:${text(d.call)}`;
+      return {
+        ...next,
+        items: view.items.map((item) => {
+          if (item.kind !== "tool" || item.key !== key || !item.pending) return item;
+          if (event.type === "tool_input") return { ...item, input: d.open === true };
+          const live = (item.live ?? "") + text(d.text);
+          return { ...item, live: live.length > LIVE_KEPT ? live.slice(-LIVE_KEPT) : live };
+        }),
       };
     }
     case "turn_ended":
@@ -233,7 +263,7 @@ function end(items: readonly Item[], turn: string): Item[] {
 function settle(items: readonly Item[], turn: string): Item[] {
   return end(items, turn).map((item) =>
     item.kind === "tool" && item.pending && item.key.startsWith(`${turn}:`)
-      ? { ...item, pending: false }
+      ? { ...item, pending: false, input: false }
       : item,
   );
 }

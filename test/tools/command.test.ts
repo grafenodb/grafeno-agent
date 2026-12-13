@@ -1,8 +1,9 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ToolRegistry, permissionOf } from "../../src/agent/tools.js";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { escapeStripper, ptyModule, screenText } from "../../src/tools/terminal.js";
+import { ToolRegistry, permissionOf, secretStart, type Tool } from "../../src/agent/tools.js";
 import { commandPermission, defaultShell, runCommandTool } from "../../src/tools/command.js";
 import { Workspace } from "../../src/tools/workspace.js";
 
@@ -91,6 +92,64 @@ describe("run_command", () => {
     }
   });
 
+  it("shows its output as it comes, and takes an answer to what it asks", async () => {
+    // Plain pipes (no terminal), as where node-pty cannot load.
+    process.env.AGENT_PTY = "off";
+    onTestFinished(() => {
+      delete process.env.AGENT_PTY;
+    });
+    const seen: string[] = [];
+    let opened = 0;
+    let closed = 0;
+    const out = await tool().run(
+      { command: 'echo "Name?"; read name; echo "hi $name"' },
+      {
+        signal,
+        output: (chunk) => seen.push(chunk),
+        stdin: (writer) => {
+          if (writer) {
+            opened++;
+            writer.write("Ana\n");
+          } else closed++;
+        },
+      },
+    );
+    expect(seen.join("")).toContain("Name?");
+    expect(seen.join("")).toContain("hi Ana");
+    expect([opened, closed]).toEqual([1, 1]);
+    expect(out).toContain("the user wrote to its input 1 time; what they wrote is not shown here");
+  });
+
+  it.skipIf(!ptyModule())(
+    "runs a watched command in a terminal: it asks as in a console, and is answered",
+    async () => {
+      const seen: string[] = [];
+      const out = await tool().run(
+        { command: "read -p 'Name? ' name; printf '\\033[32mhi %s\\033[0m\\n' \"$name\"" },
+        {
+          signal,
+          output: (chunk) => {
+            seen.push(chunk);
+          },
+          stdin: (writer) => {
+            writer?.write("Ana\n");
+          },
+        },
+      );
+      // bash shows its question only to a terminal; colors are taken out.
+      expect(seen.join("")).toContain("Name?");
+      expect(seen.join("")).not.toContain("\u001b");
+      expect(out).toMatch(/^Exit code 0 \(in a terminal; the user answered it 1 time/);
+      expect(out).toContain("hi Ana");
+      expect(out).not.toContain("\u001b");
+    },
+  );
+
+  it("gives a command no input when nobody watches: one that reads gets the end at once", async () => {
+    const out = await tool().run({ command: "read x || echo nothing" }, { signal });
+    expect(out).toContain("nothing");
+  });
+
   it("stops a command that takes too long", async () => {
     const out = await tool().run({ command: "sleep 5", timeout_ms: 1000 }, { signal });
     expect(out).toMatch(/^Stopped after 1000 ms/);
@@ -146,5 +205,50 @@ describe("defaultShell", () => {
     expect(
       defaultShell({ GRAFENO_SANDBOX_HELPER: "C:/nowhere/grafeno-sandbox.exe" }, () => true),
     ).toEqual(bash);
+  });
+});
+
+describe("live output through the registry", () => {
+  it("keeps the agent's secrets out, even split between two chunks", async () => {
+    const secret = "grafeno-secret-key-123";
+    const speaker: Tool = {
+      name: "speak",
+      description: "",
+      inputSchema: { type: "object" },
+      writes: false,
+      run: (_input, context) => {
+        context.output?.("start grafeno-sec");
+        context.output?.("ret-key-123 end ");
+        context.output?.("grafeno");
+        context.output?.(" done");
+        return "ok";
+      },
+    };
+    const seen: string[] = [];
+    const registry = new ToolRegistry([speaker], undefined, {
+      redact: [secret],
+      live: () => ({ output: (chunk) => seen.push(chunk), stdin: () => undefined }),
+    });
+    await registry.call({ id: "c1", name: "speak", input: {} }, signal);
+    const shown = seen.join("");
+    expect(shown).not.toContain(secret);
+    expect(shown).toBe("start [secret removed] end grafeno done");
+  });
+
+  it("knows how much of an ending could start a secret", () => {
+    expect(secretStart("abc grafeno-se", ["grafeno-secret"])).toBe(10);
+    expect(secretStart("abc", ["grafeno-secret"])).toBe(0);
+  });
+});
+
+describe("a terminal's text", () => {
+  it("loses its escapes, even one cut between two chunks", () => {
+    const strip = escapeStripper();
+    expect(strip("a\u001b[3")).toBe("a");
+    expect(strip("2mgreen\u001b[0m b\u001b]0;title\u0007c")).toBe("green bc");
+  });
+
+  it("shows what a carriage return wrote over as replaced", () => {
+    expect(screenText("10%\r50%\r100%\nnext\r\nlast")).toBe("100%\nnext\nlast");
   });
 });

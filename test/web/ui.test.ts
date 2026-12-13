@@ -12,6 +12,7 @@ import { FakeModel, type FakeTurn } from "../../src/model/index.js";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.js";
 import type { Provider } from "../../src/providers/types.js";
 import { SessionStore } from "../../src/sessions/store.js";
+import { ScheduleStore } from "../../src/schedules.js";
 import { WebApi } from "../../src/web/api.js";
 import { DeviceStore } from "../../src/web/devices.js";
 import { startWebServer, type WebServer } from "../../src/web/server.js";
@@ -175,7 +176,15 @@ let page: Page;
 let problems: string[];
 let multiProviders = false;
 /** The projects registered: none, unless a test registers the folder. */
-let registered: { name: string; path: string; namespace: string; added: string }[] = [];
+let registered: {
+  name: string;
+  path: string;
+  namespace: string;
+  added: string;
+  folders?: string[];
+}[] = [];
+/** Whether what an earlier "Old" project left was cleared. */
+let cleared = false;
 let engramsAsked: string[] = [];
 /** The last project made from the page. */
 let added:
@@ -230,6 +239,7 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     let members: string[] = [];
     let models: Record<string, string[]> = {};
     api = new WebApi({
+      schedules: new ScheduleStore(join(dir, "schedules.json")),
       session: () =>
         AgentSession.start({
           config,
@@ -341,6 +351,22 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
           };
           registered = [...registered, entry];
           return entry;
+        },
+        // "Old" was here before: its conversations are left until cleared.
+        leftovers: (path, name) =>
+          name === "Old" && !cleared
+            ? { sessions: 2, runs: false, namespace: "test--old", name: "Old", path: path ?? dir }
+            : undefined,
+        clearLeftovers: () => {
+          cleared = true;
+          return Promise.resolve();
+        },
+        setFolders: (name, folders) => {
+          const found = registered.find((p) => p.name === name);
+          if (!found) throw new Error(`No project is named ${name}.`);
+          const changed = { ...found, folders: [...folders] };
+          registered = registered.map((p) => (p === found ? changed : p));
+          return changed;
         },
       },
       mode: {
@@ -454,6 +480,56 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     await page.getByRole("dialog").getByRole("heading", { name: "New project" }).waitFor();
     await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
     expect(await page.getByRole("dialog").count()).toBe(0);
+  });
+
+  it("makes a scheduled task, and lists it with its next run", async () => {
+    await open();
+    await page.getByRole("button", { name: "Scheduled" }).click();
+    await page.getByRole("button", { name: "New task" }).click();
+    const form = page.getByRole("form", { name: "New scheduled task" });
+    await form.getByRole("textbox", { name: "Name" }).fill("Morning check");
+    await form.getByRole("textbox", { name: "What to do" }).fill("Run the tests.");
+    await form.getByRole("combobox", { name: "Repeat" }).selectOption("weekdays");
+    await form.getByText("30 8 * * 1-5").or(form.getByText("0 9 * * 1-5")).waitFor();
+    await form.getByRole("button", { name: "Save task" }).click();
+    const card = page.getByRole("list", { name: "Scheduled tasks" }).getByRole("listitem");
+    await card.getByRole("heading", { name: "Morning check" }).waitFor();
+    expect(await card.getByText("0 9 * * 1-5").count()).toBe(1);
+    await card.getByRole("switch", { name: "Morning check on" }).uncheck();
+    await expect.poll(() => card.getByText("Off", { exact: true }).count()).toBe(1);
+  });
+
+  it("asks whether a new project goes on with what an earlier one of its name left", async () => {
+    cleared = false;
+    await open();
+    await page.getByRole("button", { name: "Project actions" }).click();
+    await page
+      .getByRole("menu", { name: "Actions" })
+      .getByRole("menuitem", { name: "New project" })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByRole("textbox", { name: "Name" }).fill("Old");
+    await dialog.getByRole("button", { name: "Create project" }).click();
+    await dialog.getByText("left 2 conversations").waitFor();
+    expect(registered.some((p) => p.name === "Old")).toBe(false);
+    await dialog.getByRole("button", { name: "Start afresh (delete them)" }).click();
+    await expect.poll(() => registered.some((p) => p.name === "Old")).toBe(true);
+    expect(cleared).toBe(true);
+  });
+
+  it("adds folders to a project already made", async () => {
+    const extra = join(dir, "later");
+    mkdirSync(extra, { recursive: true });
+    registered = [{ name: "Shop", path: repo, namespace: "test", added: "" }];
+    await open();
+    await page.getByRole("button", { name: "PROJECTS" }).click();
+    await page.getByRole("button", { name: "Shop", exact: true }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Folders…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Folders of Shop" });
+    await dialog.getByRole("textbox", { name: "Folder path" }).fill(extra);
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await dialog.getByRole("button", { name: "Save folders" }).click();
+    await expect.poll(() => registered[0]?.folders).toEqual([extra]);
   });
 
   it("makes a project with no folder, or with several chosen in the folder picker", async () => {
@@ -594,6 +670,28 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     await page.locator(".tool summary").focus();
     await page.keyboard.press("Enter");
     await expect.poll(() => page.locator(".tool pre").textContent()).toContain("Created yes.txt");
+  });
+
+  it("shows a command's output as it runs, and answers what it asks", async () => {
+    chatTurns = [
+      [
+        { call: "run_command", input: { command: 'echo "Name?"; read name; echo "hi $name"' } },
+        { say: "It greeted you." },
+      ],
+    ];
+    await open();
+    await page.getByRole("textbox", { name: "Message" }).fill("Ask my name");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByRole("button", { name: "Allow", exact: true }).click();
+    await expect.poll(() => page.locator(".tool-live").textContent()).toContain("Name?");
+    const answer = page.getByRole("textbox", { name: "Answer the command" });
+    await page.getByRole("checkbox", { name: "Hide" }).check();
+    expect(await answer.getAttribute("type")).toBe("password");
+    await answer.fill("Ana");
+    await answer.press("Enter");
+    await page.getByText("It greeted you.").waitFor();
+    await expect.poll(() => page.locator(".tool pre").first().textContent()).toContain("hi Ana");
+    expect(await page.getByRole("textbox", { name: "Answer the command" }).count()).toBe(0);
   });
 
   it("denies a call, and the agent goes on without it", async () => {

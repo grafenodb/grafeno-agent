@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   apply,
   fromState,
+  LIVE_KEPT,
   type ServerEvent,
   type ServerState,
   type View,
@@ -120,5 +121,44 @@ describe("the conversation view", () => {
     const asked = run(fromState(state), [ev("approval", question), ev("approval", question)]);
     expect(asked.approvals).toEqual([question]);
     expect(run(asked, [ev("approval_answered", { id: "q1", allow: true })]).approvals).toEqual([]);
+  });
+
+  it("shows a running command's output as it comes, and its input while it reads", () => {
+    id = 10;
+    const start = fromState({ ...state, conversation: { id: "c", entries: [] } });
+    const running = run(start, [
+      ev("turn_started", { turn: "t1", text: "Install" }),
+      ev("tool_call", { turn: "t1", call: "c1", action: "run_command npm install" }),
+      ev("tool_output", { turn: "t1", call: "c1", text: "added 1 package\n" }),
+      ev("tool_input", { turn: "t1", call: "c1", open: true }),
+      ev("tool_output", { turn: "t1", call: "c1", text: "Proceed? " }),
+    ]);
+    expect(running.items.at(-1)).toMatchObject({
+      kind: "tool",
+      call: "c1",
+      live: "added 1 package\nProceed? ",
+      input: true,
+      pending: true,
+    });
+    const done = run(running, [
+      ev("tool_result", { turn: "t1", call: "c1", content: "Exit code 0", error: false }),
+    ]);
+    expect(done.items.at(-1)).toEqual({
+      kind: "tool",
+      key: "t1:c1",
+      action: "run_command npm install",
+      result: "Exit code 0",
+      failed: false,
+      pending: false,
+    });
+    // A long output keeps its end.
+    const long = run(start, [
+      ev("turn_started", { turn: "t2", text: "Go" }),
+      ev("tool_call", { turn: "t2", call: "c2", action: "run_command x" }),
+      ev("tool_output", { turn: "t2", call: "c2", text: "a".repeat(LIVE_KEPT) }),
+      ev("tool_output", { turn: "t2", call: "c2", text: "END" }),
+    ]).items.at(-1);
+    expect(long?.kind === "tool" && long.live?.length).toBe(LIVE_KEPT);
+    expect(long?.kind === "tool" && long.live?.endsWith("END")).toBe(true);
   });
 });
