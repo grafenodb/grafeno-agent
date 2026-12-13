@@ -173,6 +173,15 @@ let api: WebApi;
 let devices: DeviceStore;
 let chatTurns: FakeTurn[];
 let dataBefore: string | undefined;
+
+/** What a test reads of an element's size and scroll (the tests have no DOM types). */
+interface Box {
+  scrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+  readonly clientWidth: number;
+}
+
 let page: Page;
 let problems: string[];
 let multiProviders = false;
@@ -790,6 +799,44 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     );
   });
 
+  it("lets the person scroll up while a reply is written, and follows it at the end", async () => {
+    const lines = (from: number) =>
+      Array.from({ length: 60 }, (_, i) => `Line ${String(from + i)}.`).join("\n\n");
+    chatTurns = [[{ say: lines(1) }, { wait: 1500 }, { say: `\n\n${lines(61)}` }]];
+    await open();
+    await page.getByRole("textbox", { name: "Message" }).fill("Write a lot");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("Line 60.").waitFor();
+    const box = page.locator("main.conversation");
+    // At the end while it is written.
+    await expect
+      .poll(() =>
+        box.evaluate((e) => {
+          const b = e as unknown as Box;
+          return b.scrollHeight - b.scrollTop - b.clientHeight;
+        }),
+      )
+      .toBeLessThan(16);
+    // The person scrolls up with the wheel to read.
+    await box.hover();
+    await page.mouse.wheel(0, -100_000);
+    await expect.poll(() => box.evaluate((e) => (e as unknown as Box).scrollTop)).toBe(0);
+    await page.getByText("Line 120.").waitFor();
+    await page.waitForTimeout(500);
+    expect(await box.evaluate((e) => (e as unknown as Box).scrollTop)).toBe(0);
+    // Back at the end, it follows again.
+    await box.evaluate((e) => {
+      const b = e as unknown as Box;
+      b.scrollTop = b.scrollHeight;
+    });
+    expect(
+      await box.evaluate((e) => {
+        const b = e as unknown as Box;
+        return b.scrollHeight - b.scrollTop - b.clientHeight;
+      }),
+    ).toBeLessThan(16);
+  });
+
   it("stops a turn with Escape, and with the Stop button", async () => {
     chatTurns = [[{ wait: 30_000 }, { say: "Too late." }]];
     await open();
@@ -1054,12 +1101,32 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
   });
 
   it("lists the memories first, and draws the one opened with a memory's facts and engrams", async () => {
+    registered = [
+      { name: "Shop", path: repo, namespace: "test", added: "" },
+      {
+        name: "A project with a rather long name of its own",
+        path: join(dir, "a", "folder", "deep", "inside", "many", "others", "with", "long", "names"),
+        namespace: "test-long",
+        added: "",
+      },
+    ];
     await open();
     await page
       .getByRole("navigation", { name: "Sidebar" })
       .getByRole("button", { name: "Memory" })
       .click();
     const memories = page.getByRole("list", { name: "Memories" });
+    // Every card the same size, whatever the length of its path.
+    await memories.getByRole("button", { name: /No project/ }).waitFor();
+    const sizes = await memories
+      .locator(".memory-card")
+      .evaluateAll((cards) =>
+        (cards as unknown as Box[]).map(
+          (c) => `${String(c.clientWidth)}x${String(c.clientHeight)}`,
+        ),
+      );
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(new Set(sizes).size).toBe(1);
     await memories.getByRole("button", { name: /No project/ }).click();
     await page.getByRole("heading", { name: "No project", level: 2 }).waitFor();
     await page.getByRole("img", { name: "The memory's graph: 3 memories" }).waitFor();

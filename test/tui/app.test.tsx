@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { render as renderInk } from "ink-testing-library";
@@ -1041,6 +1041,60 @@ describe("the terminal interface", { timeout: 20_000 }, () => {
     await until(() => seen(app).includes("No plugin is on"), "the plugins");
     expect(seen(app)).toContain("grafeno-agent plugins enable github");
     app.unmount();
+  });
+
+  it("attaches a file to the next message, and deletes the open conversation with its files", async () => {
+    const dataBefore = process.env.GRAFENO_AGENT_DATA;
+    process.env.GRAFENO_AGENT_DATA = join(dir, "data");
+    try {
+      writeFileSync(join(dir, "notes.txt"), "the release is on Friday\n");
+      let told = "";
+      const app = render(
+        <App
+          services={services({
+            turns: [
+              (context) => {
+                told = context.message;
+                const path = /- (\S+notes\.txt)/.exec(context.message)?.[1] ?? "";
+                return [{ call: "read_file", input: { path } }, { say: "It says Friday." }];
+              },
+            ],
+          })}
+        />,
+      );
+      await ready(app);
+      await type(app, "/attach notes.txt");
+      app.stdin.write(ENTER);
+      await until(() => seen(app).includes("Attached notes.txt"), "the file attached");
+      await ready(app);
+      await type(app, "when is it?");
+      app.stdin.write(ENTER);
+      await until(() => seen(app).includes("It says Friday."), "the answer");
+      expect(told).toContain("attached 1 file");
+      expect(seen(app)).toContain("📎 notes.txt");
+      const kept = join(dir, "data", "attachments");
+      const [conversation] = readdirSync(kept);
+      expect(readdirSync(join(kept, conversation ?? ""))).toEqual(["notes.txt"]);
+      // Sent once: the next message goes without it.
+      await ready(app);
+      await type(app, "/delete");
+      app.stdin.write(ENTER);
+      await until(() => seen(app).includes("/delete yes does it"), "the question");
+      await ready(app);
+      await type(app, "/delete yes");
+      app.stdin.write(ENTER);
+      await until(() => seen(app).includes("Deleted. This is a new conversation."), "the deletion");
+      expect(existsSync(join(kept, conversation ?? ""))).toBe(false);
+      const saved = join(dir, "sessions");
+      const files = existsSync(saved)
+        ? readdirSync(saved, { recursive: true }).filter((f) => String(f).endsWith(".json"))
+        : [];
+      expect(files).toEqual([]);
+      app.unmount();
+    } finally {
+      if (dataBefore === undefined) delete process.env.GRAFENO_AGENT_DATA;
+      else process.env.GRAFENO_AGENT_DATA = dataBefore;
+    }
   });
 
   it("starts a new conversation and resumes the earlier one", async () => {

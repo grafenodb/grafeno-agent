@@ -100,7 +100,9 @@ export function Memories(props: {
                   }}
                 >
                   <strong>{p.name}</strong>
-                  <span className="muted">{p.path}</span>
+                  <span className="muted" title={p.path}>
+                    {p.path}
+                  </span>
                 </button>
               </li>
             ))}

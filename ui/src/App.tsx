@@ -457,7 +457,7 @@ function Shell(props: {
                   <ToolGroup key={block.key} items={block.items} />
                 ),
               )}
-              <End items={view.items} />
+              <End key={state.conversation.id} items={view.items} />
               {view.busy && !writing(view.items) && view.approvals.length === 0 && (
                 <li className="working" aria-label="The agent is working">
                   <span className="dots" aria-hidden="true">
@@ -529,12 +529,66 @@ function Shell(props: {
   );
 }
 
-/** Keeps the newest message in sight as the conversation grows. */
+/**
+ * Keeps the newest message in sight as the conversation grows, while the
+ * person is at its end: scrolling up to read stops it, and coming back to
+ * the end (or sending a message) starts it again.
+ */
 function End(props: { items: readonly Item[] }) {
   const end = useRef<HTMLLIElement>(null);
+  const stuck = useRef(true);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
-  }, [props.items]);
+    const box = end.current?.closest<HTMLElement>(".conversation");
+    const log = end.current?.parentElement;
+    if (!box || !log) return;
+    const follow = () => {
+      if (stuck.current) box.scrollTop = box.scrollHeight;
+    };
+    // Only the person leaves the end (a wheel, a key, a touch, the scroll bar):
+    // the page's own scrolling as the reply grows never does. Back at the end, it follows again.
+    const scrolled = () => {
+      if (box.scrollHeight - box.scrollTop - box.clientHeight < 16) stuck.current = true;
+    };
+    const away = () => {
+      stuck.current = false;
+    };
+    const wheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) away();
+    };
+    const key = (event: globalThis.KeyboardEvent) => {
+      if (["ArrowUp", "PageUp", "Home"].includes(event.key)) away();
+    };
+    const grab = (event: PointerEvent) => {
+      // The scroll bar is the box itself, not a message in it.
+      if (event.target === box) away();
+    };
+    // The reply grows frame by frame without a new item: follow its size, not the items.
+    const watch = new ResizeObserver(follow);
+    watch.observe(log);
+    box.addEventListener("scroll", scrolled, { passive: true });
+    box.addEventListener("wheel", wheel, { passive: true });
+    box.addEventListener("touchmove", away, { passive: true });
+    box.addEventListener("keydown", key);
+    box.addEventListener("pointerdown", grab);
+    follow();
+    return () => {
+      watch.disconnect();
+      box.removeEventListener("scroll", scrolled);
+      box.removeEventListener("wheel", wheel);
+      box.removeEventListener("touchmove", away);
+      box.removeEventListener("keydown", key);
+      box.removeEventListener("pointerdown", grab);
+    };
+  }, []);
+  const last = props.items.at(-1);
+  useEffect(() => {
+    // The person's own message brings the end back into sight.
+    if (last?.kind === "user") {
+      stuck.current = true;
+      const box = end.current?.closest<HTMLElement>(".conversation");
+      if (box) box.scrollTop = box.scrollHeight;
+    }
+  }, [last?.key, last?.kind]);
   return <li ref={end} className="end" aria-hidden="true" />;
 }
 

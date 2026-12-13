@@ -1966,11 +1966,23 @@ button.brand:hover {
   padding: 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  /* Every card the same size, whatever its name or path. */
+  grid-auto-rows: 1fr;
   gap: 0.8rem;
+}
+
+.memory-list > li {
+  display: flex;
+  min-width: 0;
 }
 
 .memory-card {
   width: 100%;
+  height: 100%;
+  display: grid;
+  align-content: start;
+  gap: 0.3rem;
+  min-width: 0;
   text-align: left;
   cursor: pointer;
   font: inherit;
@@ -1981,9 +1993,15 @@ button.brand:hover {
   border-color: var(--brand);
 }
 
+.memory-card strong,
+.memory-card .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .memory-card .muted {
   font-size: 0.85rem;
-  overflow-wrap: anywhere;
 }
 
 .memory-head {

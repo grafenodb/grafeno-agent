@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Scroll up while an answer is written.** The conversation follows a
+  reply only while you are at its end: the wheel, a key or the scroll bar
+  leaves it where you put it, and coming back to the end follows again.
+- **Memory cards of one size,** whatever the length of a project's name or
+  folder (shown whole on hover).
+
 - **Attach files to a message.** The composer takes documents, images and
   data (the clip button, a drop, or a pasted screenshot), up to 10 files
   of 25 MB. They are kept beside the conversation in the data folder,
