@@ -24,6 +24,8 @@ export interface SavedSession {
   title: string;
   /** The model alias it last ran with. */
   model?: string;
+  /** The provider chosen for this conversation. Older records may omit it. */
+  provider?: string;
   readonly entries: Entry[];
 }
 
@@ -69,7 +71,7 @@ export class SessionStore {
   ) {}
 
   /** A new, empty conversation (written once it has an entry). */
-  create(project: string, model?: string): SavedSession {
+  create(project: string, model?: string, provider?: string): SavedSession {
     const now = new Date().toISOString();
     return {
       id: `${now.slice(0, 19).replace(/[:T]/g, "-")}-${randomUUID().slice(0, 8)}`,
@@ -78,6 +80,7 @@ export class SessionStore {
       updated: now,
       title: "",
       ...(model === undefined ? {} : { model }),
+      ...(provider === undefined ? {} : { provider }),
       entries: [],
     };
   }

@@ -1,43 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import { get, post } from "./api.js";
+import { PROBLEM_LABELS, useProviderChecks, type ProviderEntry } from "./provider-checks.js";
 
-interface Provider {
-  readonly id: string;
-  readonly name: string;
-  readonly enabled: boolean;
-  readonly ready: boolean;
-  readonly detail: string;
-  readonly usage?: {
-    readonly limits: readonly {
-      readonly label: string;
-      readonly used: number;
-      readonly resets?: string;
-    }[];
-    readonly note?: string;
-    readonly at: string;
-  };
+type Provider = ProviderEntry;
+
+interface Mode {
+  readonly auto: boolean;
+  readonly members: readonly string[];
+  readonly models: Readonly<Record<string, readonly string[]>>;
 }
 
+/** Only which provider the conversation uses: its card's "Use for chat" is then done. */
 interface Session {
-  readonly provider: { readonly name: string };
-  readonly session: {
-    readonly turns: number;
-    readonly usage: {
-      readonly inputTokens: number;
-      readonly outputTokens: number;
-      readonly cacheReadTokens: number;
-      readonly cacheWriteTokens: number;
-    };
-    readonly context: { readonly used: number; readonly window?: number } | null;
-  };
+  readonly provider: { readonly id: string; readonly name: string };
 }
-
-const compact = (n: number) =>
-  n >= 1_000_000
-    ? `${(n / 1_000_000).toFixed(1)}M`
-    : n >= 1000
-      ? `${(n / 1000).toFixed(1)}k`
-      : String(n);
 
 function ago(iso: string): string {
   const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
@@ -50,24 +26,37 @@ function ago(iso: string): string {
 
 /**
  * Providers (phase E4): each one's switch, whether it is ready, and its
- * plan's windows as the provider reports them, as /usage shows them; and
- * what this session used.
+ * plan's windows as the provider reports them, as /usage shows them.
  */
-export function Providers(props: { act: (run: () => Promise<unknown>) => Promise<void> }) {
-  const { act } = props;
-  const [providers, setProviders] = useState<readonly Provider[] | undefined>();
+export function Providers(props: {
+  act: (run: () => Promise<unknown>) => Promise<void>;
+  reload: () => Promise<void>;
+}) {
+  const { act, reload } = props;
+  const checks = useProviderChecks();
+  const [shown, setShown] = useState<readonly Provider[] | undefined>();
+  // The switch moves at once; the next listing replaces it.
+  const providers = shown ?? checks.providers;
+  const setProviders = setShown;
   const [session, setSession] = useState<Session | undefined>();
+  const [mode, setMode] = useState<Mode | undefined>();
+  const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
 
-  const refresh = useCallback(async () => {
-    setProviders(undefined);
-    const [listed, state] = await Promise.all([
-      get<{ providers: Provider[] }>("/api/providers"),
-      get<Session>("/api/state"),
-    ]);
-    setProviders(listed.providers);
-    setSession(state);
-  }, []);
+  const recheck = checks.refresh;
+  const refresh = useCallback(
+    async (fresh = false) => {
+      setShown(undefined);
+      const [state, chosenMode] = await Promise.all([
+        get<Session>("/api/state"),
+        get<Mode>("/api/mode").catch(() => undefined),
+        recheck(fresh),
+      ]);
+      setSession(state);
+      setMode(chosenMode);
+    },
+    [recheck],
+  );
 
   useEffect(() => {
     void act(refresh);
@@ -75,66 +64,112 @@ export function Providers(props: { act: (run: () => Promise<unknown>) => Promise
 
   const toggle = (id: string, enabled: boolean) => {
     // Shown at once; the server's answer and a fresh reading follow.
-    setProviders((list) => list?.map((p) => (p.id === id ? { ...p, enabled } : p)));
+    setProviders((providers ?? []).map((p) => (p.id === id ? { ...p, enabled } : p)));
     void act(async () => {
       const said = await post<{ message: string }>(`/api/providers/${encodeURIComponent(id)}`, {
         enabled,
       });
       await refresh();
+      await reload();
       setMessage(said.message);
     });
   };
-  // The ones that can work now first; the rest folded, each saying what it needs.
-  const ready = providers?.filter((p) => p.ready) ?? [];
-  const others = providers?.filter((p) => !p.ready) ?? [];
+  const change = (path: string, body: Record<string, unknown>) => {
+    void act(async () => {
+      await post(path, body);
+      await refresh();
+      await reload();
+    });
+  };
+  const term = query.trim().toLowerCase();
+  const filtered =
+    providers?.filter((p) => `${p.name} ${p.id} ${p.detail ?? ""}`.toLowerCase().includes(term)) ??
+    [];
+  // Ready, or still being asked (switched on): shown first; the others folded.
+  const ready = filtered.filter((p) => p.ready === true || (p.enabled && p.ready === undefined));
+  const others = filtered.filter((p) => !ready.includes(p));
 
   return (
     <section className="providers" aria-labelledby="providers-heading">
-      <h2 id="providers-heading">Providers and usage</h2>
-      <div className="buttons start">
-        <button
-          type="button"
-          onClick={() => {
-            void act(refresh);
-          }}
-        >
-          Ask again
-        </button>
+      <div className="providers-head">
+        <div>
+          <h2 id="providers-heading">Providers and usage</h2>
+          <p className="muted">Choose who may answer and who Auto may use.</p>
+        </div>
+        <div className="buttons start">
+          <button
+            type="button"
+            onClick={() => {
+              void act(() => refresh(true));
+            }}
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+      <div className="providers-toolbar">
+        <label className="provider-search">
+          <span className="hidden">Search providers</span>
+          <input
+            type="search"
+            value={query}
+            placeholder="Search providers…"
+            onChange={(e) => {
+              setQuery(e.target.value);
+            }}
+          />
+        </label>
+        {mode && (
+          <label className="switch-line">
+            <span>Auto mode</span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={mode.auto}
+              onChange={(e) => {
+                setMode({ ...mode, auto: e.target.checked });
+                change("/api/mode", { auto: e.target.checked });
+              }}
+            />
+          </label>
+        )}
       </div>
       <p className="status" role="status">
-        {providers === undefined ? "Asking each provider…" : message}
+        {providers === undefined ? "Listing the providers…" : message}
       </p>
-      {ready.map((provider) => (
-        <ProviderCard key={provider.id} provider={provider} toggle={toggle} />
-      ))}
+      <div className="provider-list">
+        {ready.map((provider) => (
+          <ProviderCard
+            key={provider.id}
+            provider={provider}
+            toggle={toggle}
+            mode={mode}
+            active={session?.provider.id === provider.id}
+            change={change}
+            setMessage={setMessage}
+          />
+        ))}
+      </div>
       {others.length > 0 && (
-        <details className="others">
+        <details className="others" open={term ? true : undefined}>
           <summary>Not ready here ({others.length})</summary>
-          {others.map((provider) => (
-            <ProviderCard key={provider.id} provider={provider} toggle={toggle} />
-          ))}
+          <div className="provider-list">
+            {others.map((provider) => (
+              <ProviderCard
+                key={provider.id}
+                provider={provider}
+                toggle={toggle}
+                mode={mode}
+                active={session?.provider.id === provider.id}
+                change={change}
+                setMessage={setMessage}
+              />
+            ))}
+          </div>
         </details>
       )}
-      {session && (
-        <article className="provider" aria-labelledby="session-usage">
-          <h3 id="session-usage">This session ({session.provider.name})</h3>
-          <p>
-            {session.session.turns} turn{session.session.turns === 1 ? "" : "s"} · input{" "}
-            {compact(session.session.usage.inputTokens)} · cache{" "}
-            {compact(session.session.usage.cacheReadTokens)} read,{" "}
-            {compact(session.session.usage.cacheWriteTokens)} written · output{" "}
-            {compact(session.session.usage.outputTokens)}
-          </p>
-          {session.session.context && (
-            <p>
-              Context {compact(session.session.context.used)}
-              {session.session.context.window
-                ? ` of ${compact(session.session.context.window)}`
-                : ""}{" "}
-              tokens
-            </p>
-          )}
-        </article>
+      {providers && filtered.length === 0 && (
+        <p className="muted">No providers match this search.</p>
       )}
     </section>
   );
@@ -143,28 +178,133 @@ export function Providers(props: { act: (run: () => Promise<unknown>) => Promise
 function ProviderCard(props: {
   provider: Provider;
   toggle: (id: string, enabled: boolean) => void;
+  mode: Mode | undefined;
+  active: boolean;
+  change: (path: string, body: Record<string, unknown>) => void;
+  setMessage: (message: string) => void;
 }) {
-  const { provider } = props;
+  const { provider, mode } = props;
+  const [models, setModels] = useState<readonly { id: string; name: string }[]>([]);
+  const member = mode?.members.includes(provider.id) ?? false;
+  useEffect(() => {
+    if (!member) return;
+    void get<{ models: { id: string; name: string }[] }>(
+      `/api/providers/${encodeURIComponent(provider.id)}/models`,
+    ).then(
+      (read) => {
+        setModels(read.models);
+      },
+      () => undefined,
+    );
+  }, [member, provider.id]);
+  const selected = mode?.models[provider.id];
   return (
     <article key={provider.id} className="provider" aria-labelledby={`p-${provider.id}`}>
-      <h3 id={`p-${provider.id}`}>{provider.name}</h3>
-      <label className="check">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={provider.enabled}
-          onChange={(e) => {
-            props.toggle(provider.id, e.target.checked);
-          }}
-        />
-        Switched on
-      </label>
-      <p>
-        <span className={`badge ${provider.ready ? "completed" : "failed"}`}>
-          {provider.ready ? "ready" : "not ready"}
-        </span>{" "}
-        {provider.detail}
+      <div className="provider-title">
+        <h3 id={`p-${provider.id}`}>{provider.name}</h3>
+        {provider.ready === undefined ? (
+          <span className="badge" aria-live="polite">
+            checking…
+          </span>
+        ) : (
+          <span
+            className={`badge ${provider.ready && provider.problem !== "quota" ? "completed" : "failed"}`}
+          >
+            {provider.problem
+              ? PROBLEM_LABELS[provider.problem]
+              : provider.ready
+                ? "ready"
+                : "not ready"}
+          </span>
+        )}
+      </div>
+      <p className="muted" title={provider.detail}>
+        {provider.ready === undefined
+          ? "Asking whether it is installed, signed in and has room…"
+          : provider.detail}
       </p>
+      <div className="provider-controls">
+        <label className="switch-line">
+          <span>Switched on</span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={provider.enabled}
+            onChange={(e) => {
+              props.toggle(provider.id, e.target.checked);
+            }}
+          />
+        </label>
+        {mode && (
+          <label className="switch-line">
+            <span>Use in Auto</span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={member}
+              onChange={(e) => {
+                props.change("/api/mode", {
+                  members: e.target.checked
+                    ? [...mode.members, provider.id]
+                    : mode.members.filter((id) => id !== provider.id),
+                });
+              }}
+            />
+          </label>
+        )}
+        {mode && (
+          <button
+            type="button"
+            disabled={!provider.ready || (props.active && !mode.auto)}
+            onClick={() => {
+              props.change("/api/model", { provider: provider.id });
+            }}
+          >
+            Use for chat
+          </button>
+        )}
+      </div>
+      {member && models.length > 0 && (
+        <details className="provider-models">
+          <summary>Models Auto may use</summary>
+          <div className="model-switches">
+            {models.map((model) => {
+              const on = selected === undefined || selected.includes(model.id);
+              return (
+                <label key={model.id} className="switch-line">
+                  <span>{model.name}</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={on}
+                    onChange={() => {
+                      if (!mode) return;
+                      const next = on
+                        ? models
+                            .map((m) => m.id)
+                            .filter(
+                              (id) =>
+                                id !== model.id &&
+                                (selected === undefined || selected.includes(id)),
+                            )
+                        : [...selected, model.id];
+                      if (next.length === 0) {
+                        props.setMessage(
+                          "Keep at least one model in Auto, or switch this provider off.",
+                        );
+                        return;
+                      }
+                      props.change("/api/mode", {
+                        models: { ...mode.models, [provider.id]: next },
+                      });
+                    }}
+                  />
+                </label>
+              );
+            })}
+          </div>
+        </details>
+      )}
       {provider.usage ? (
         <div className="usage">
           {provider.usage.note && <p>{provider.usage.note}</p>}

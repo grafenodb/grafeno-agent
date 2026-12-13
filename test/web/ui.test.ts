@@ -173,6 +173,17 @@ let devices: DeviceStore;
 let chatTurns: FakeTurn[];
 let page: Page;
 let problems: string[];
+let multiProviders = false;
+/** The projects registered: none, unless a test registers the folder. */
+let registered: { name: string; path: string; namespace: string; added: string }[] = [];
+let engramsAsked: string[] = [];
+/** The last project made from the page. */
+let added:
+  | { path: string | undefined; name: string | undefined; folders: readonly string[] | undefined }
+  | undefined;
+/** The leader and team saved from the page, and the settings the last plan was made with. */
+let crew = { leader: "", team: "" };
+let planSettings: unknown;
 
 describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 }, () => {
   beforeAll(async () => {
@@ -204,10 +215,20 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     git("commit", "-q", "-m", "start");
     workerWait = 0;
     const provider = runProvider();
+    const otherProvider: Provider = { ...runProvider(), id: "other", name: "Other" };
+    multiProviders = false;
+    registered = [];
+    engramsAsked = [];
+    added = undefined;
+    crew = { leader: "", team: "" };
+    planSettings = undefined;
     delete process.env.AGENT_PERMISSIONS;
     chatTurns = [[{ say: "Hello." }]];
     let turnIndex = 0;
     let enabled = true;
+    let auto = false;
+    let members: string[] = [];
+    let models: Record<string, string[]> = {};
     api = new WebApi({
       session: () =>
         AgentSession.start({
@@ -215,6 +236,7 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
           vault: new FakeVault(MEMORY),
           store: new SessionStore(join(dir, "sessions"), [config.agentKey]),
           cwd: repo,
+          provider,
           makeModel: () =>
             new FakeModel({
               turns: [
@@ -225,8 +247,15 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
               ],
             }),
         }),
-      orchestrator: (settings, extra) =>
-        Promise.resolve(
+      team: {
+        read: () => ({ ...crew }),
+        save: (choice) => {
+          crew = { ...crew, ...choice };
+        },
+      },
+      orchestrator: (settings, extra) => {
+        planSettings = settings;
+        return Promise.resolve(
           new Orchestrator({
             provider,
             project: { name: "shop", path: repo },
@@ -237,7 +266,8 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
             maxWorkers: settings.workers ?? 2,
             ...extra,
           }),
-        ),
+        );
+      },
       providers: {
         list: () =>
           Promise.resolve([
@@ -253,12 +283,82 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
                 at: new Date().toISOString(),
               },
             },
+            ...(multiProviders
+              ? [{ id: "other", name: "Other", enabled: true, ready: true, detail: "Signed in." }]
+              : []),
           ]),
         setEnabled: (id, on) => {
           if (id !== "fake") return undefined;
           enabled = on;
           return on ? "fake is switched on." : "fake is switched off.";
         },
+      },
+      graph: {
+        read: (project) =>
+          Promise.resolve({
+            namespace: project === null ? "shared" : "shop",
+            nodes: [
+              { id: "n1", labels: ["Decision"], title: "Prices are in cents", importance: 0.9 },
+              { id: "n2", labels: ["Fact"], title: "Checkout uses Stripe" },
+              { id: "n3", labels: ["Fact"], title: "Refunds take a week" },
+            ],
+            edges: [{ id: "e1", label: "supports", from: "n1", to: "n2", past: false }],
+            hyperedges: [
+              {
+                id: "h1",
+                label: "decided_together",
+                members: [
+                  { node: "n1", role: "decision" },
+                  { node: "n3", role: "" },
+                ],
+                past: false,
+              },
+            ],
+            truncated: false,
+          }),
+        engrams: (_project, node) => {
+          engramsAsked.push(node);
+          return Promise.resolve([
+            {
+              id: "g1",
+              members: ["n1", "n3"],
+              strength: 0.62,
+              activations: 4,
+              origin: "coactivation",
+            },
+          ]);
+        },
+      },
+      projects: {
+        list: () => registered,
+        add: (path, name, folders) => {
+          added = { path, name, folders };
+          const entry = {
+            name: name ?? "project",
+            path: path ?? join(dir, "own"),
+            namespace: "test",
+            added: "",
+          };
+          registered = [...registered, entry];
+          return entry;
+        },
+      },
+      mode: {
+        read: () => ({ auto, members, models }),
+        setAuto: (value) => {
+          auto = value;
+        },
+        setMembers: (value) => {
+          members = [...value];
+        },
+        setModels: (value) => {
+          models = Object.fromEntries(Object.entries(value).map(([id, list]) => [id, [...list]]));
+        },
+        chooseProvider: (id) => (id === "fake" ? provider : undefined),
+        providerFor: (id) =>
+          id === "fake" ? provider : id === "other" ? otherProvider : undefined,
+        activeProvider: () => provider,
+        modelsFor: () => Promise.resolve([{ id: "mid", name: "Mid" }]),
       },
     });
     devices = new DeviceStore(join(dir, "web", "devices.json"));
@@ -293,6 +393,171 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     await page.getByText("Write what you want done in project.").waitFor();
     expect(page.url()).toBe(server.url);
   }
+
+  it("keeps the conversation usable at a narrow browser width", async () => {
+    await page.setViewportSize({ width: 640, height: 480 });
+    await open();
+    expect(
+      await page.evaluate<string>(
+        "getComputedStyle(document.querySelector('.side-panel')).display",
+      ),
+    ).toBe("none");
+    expect(
+      await page.evaluate<number>("document.querySelector('.main').getBoundingClientRect().height"),
+    ).toBeGreaterThan(200);
+    expect(await page.getByRole("textbox", { name: "Message" }).isVisible()).toBe(true);
+    await page.setViewportSize({ width: 320, height: 320 });
+    expect(
+      await page.evaluate<number>("document.documentElement.scrollWidth - innerWidth"),
+    ).toBeLessThanOrEqual(0);
+    await page.getByRole("textbox", { name: "Message" }).scrollIntoViewIfNeeded();
+    const bounds = await page.getByRole("textbox", { name: "Message" }).boundingBox();
+    expect(bounds?.y).toBeGreaterThanOrEqual(0);
+    expect((bounds?.y ?? 0) + (bounds?.height ?? 0)).toBeLessThanOrEqual(320);
+  });
+
+  it("keeps the agent, model, effort and permission selectors compact and in one row", async () => {
+    await page.setViewportSize({ width: 620, height: 700 });
+    await open();
+    const boxes = await page.evaluate<Array<{ y: number; width: number; height: number }>>(
+      "[...document.querySelectorAll('.composer-bar .pick select')].map(select => { const box = select.getBoundingClientRect(); return { y: box.y, width: box.width, height: box.height }; })",
+    );
+    expect(boxes).toHaveLength(4);
+    expect(boxes.every((box) => box.height < 36 && box.width < 180)).toBe(true);
+    expect(new Set(boxes.map((box) => Math.round(box.y))).size).toBe(1);
+    await page.getByRole("combobox", { name: "Effort" }).selectOption("low");
+    await expect
+      .poll(
+        async () =>
+          ((await api.route("GET", "/api/state", {})).body as { effort: string | null }).effort,
+      )
+      .toBe("low");
+  });
+
+  it("opens project actions and a project dialog from the sidebar", async () => {
+    await open();
+    const trigger = page.getByRole("button", { name: "Project actions" });
+    await trigger.click();
+    // The keyboard goes into the menu: arrows move, Escape gives the focus back.
+    const menu = page.getByRole("menu", { name: "Actions" });
+    await expect.poll(focused).toBe("button:New conversation");
+    await page.keyboard.press("ArrowDown");
+    expect(await focused()).toBe("button:New project");
+    await page.keyboard.press("End");
+    await page.keyboard.press("ArrowDown");
+    expect(await focused()).toBe("button:New conversation");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => menu.isVisible()).toBe(false);
+    await expect.poll(focused).toBe("button:···");
+    await trigger.click();
+    await menu.getByRole("menuitem", { name: "New project" }).click();
+    await page.getByRole("dialog").getByRole("heading", { name: "New project" }).waitFor();
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    expect(await page.getByRole("dialog").count()).toBe(0);
+  });
+
+  it("makes a project with no folder, or with several chosen in the folder picker", async () => {
+    const extra = join(dir, "picked");
+    mkdirSync(join(extra, "inner"), { recursive: true });
+    await open();
+    const newProject = async () => {
+      await page.getByRole("button", { name: "Project actions" }).click();
+      await page
+        .getByRole("menu", { name: "Actions" })
+        .getByRole("menuitem", { name: "New project" })
+        .click();
+      return page.getByRole("dialog", { name: "New project" });
+    };
+    // Only a name: a folder of its own.
+    let dialog = await newProject();
+    await dialog.getByRole("textbox", { name: "Name" }).fill("Notes");
+    await dialog.getByRole("button", { name: "Create project" }).click();
+    await expect.poll(() => added).toEqual({ path: undefined, name: "Notes", folders: [] });
+    // A typed folder, then two more picked in the window.
+    dialog = await newProject();
+    await dialog.getByRole("textbox", { name: "Name" }).fill("Shop");
+    await dialog.getByRole("textbox", { name: "Folder path" }).fill(repo);
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await dialog.getByRole("button", { name: "Browse…" }).click();
+    const picker = page.getByRole("dialog", { name: "Choose folders" });
+    await picker.getByRole("textbox", { name: "Folder path" }).fill(extra);
+    await picker.getByRole("button", { name: "Go", exact: true }).click();
+    await picker.getByRole("checkbox", { name: "This folder" }).check();
+    await picker.getByRole("checkbox", { name: "Choose inner" }).check();
+    await picker.getByRole("button", { name: "Add 2 folders" }).click();
+    const listed = dialog.getByRole("list", { name: "The project's folders" });
+    await expect.poll(() => listed.getByRole("listitem").count()).toBe(3);
+    await dialog.getByRole("button", { name: "Create project" }).click();
+    await expect
+      .poll(() => added)
+      .toEqual({ path: repo, name: "Shop", folders: [extra, join(extra, "inner")] });
+  });
+
+  it("searches providers and changes Auto mode", async () => {
+    await open();
+    await page.getByRole("button", { name: "Providers" }).click();
+    const search = page.getByRole("searchbox", { name: "Search providers" });
+    await search.fill("missing");
+    await page.getByText("No providers match this search.").waitFor();
+    await search.fill("Fake");
+    await page.getByRole("heading", { name: "Fake", exact: true }).waitFor();
+    await page.getByRole("switch", { name: "Auto mode" }).check();
+    expect(await page.getByRole("switch", { name: "Auto mode" }).isChecked()).toBe(true);
+  });
+
+  it("changes the agent of a conversation already started, and it keeps the conversation", async () => {
+    multiProviders = true;
+    chatTurns = [[{ say: "Noted." }]];
+    await open();
+    await page.getByRole("textbox", { name: "Message" }).fill("Remember the plan");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("Noted.").waitFor();
+    const before = (
+      (await api.route("GET", "/api/state", {})).body as { conversation: { id: string } }
+    ).conversation.id;
+    const agent = page.getByRole("combobox", { name: "Agent" });
+    await expect.poll(() => agent.locator("option", { hasText: "Other" }).isDisabled()).toBe(false);
+    await agent.selectOption("other");
+    await expect
+      .poll(
+        async () =>
+          ((await api.route("GET", "/api/state", {})).body as { provider: { id: string } }).provider
+            .id,
+      )
+      .toBe("other");
+    const after = (await api.route("GET", "/api/state", {})).body as {
+      conversation: { id: string };
+    };
+    expect(after.conversation.id).toBe(before);
+    await page.getByRole("log").getByText("Remember the plan").waitFor();
+  });
+
+  it("opens the agent's home from the logo, and starts a conversation from it", async () => {
+    await open();
+    await page.getByRole("button", { name: "Grafeno Agent: home" }).click();
+    await page.getByRole("heading", { name: "Grafeno Agent", level: 2 }).waitFor();
+    await page.getByRole("heading", { name: "Agents" }).waitFor();
+    await expect
+      .poll(() => page.locator(".card .big").first().textContent())
+      .toMatch(/^1 ready of 1/);
+    await page.getByRole("main").getByRole("button", { name: "New conversation" }).click();
+    await page.getByRole("dialog", { name: "New conversation" }).waitFor();
+  });
+
+  it("chooses the agent when creating a conversation", async () => {
+    multiProviders = true;
+    await open();
+    await page
+      .getByRole("navigation", { name: "Sidebar" })
+      .getByRole("button", { name: "New conversation" })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "New conversation" });
+    await dialog.getByRole("radio", { name: "Other" }).check();
+    await dialog.getByRole("button", { name: "Create conversation" }).click();
+    await expect
+      .poll(() => page.getByRole("combobox", { name: "Agent" }).inputValue())
+      .toBe("other");
+  });
 
   /** What has the focus: its tag and the start of its text (run in the page, hence a string). */
   const focused = () =>
@@ -414,16 +679,20 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
   it("lists the project's conversations in the sidebar and takes one up", async () => {
     chatTurns = [[{ say: "**Hello** with `code`." }]];
     await open();
-    await page.keyboard.type("First question");
-    await page.keyboard.press("Enter");
+    await page.getByRole("textbox", { name: "Message" }).fill("First question");
+    await page.getByRole("button", { name: "Send" }).click();
     await page.getByText("code", { exact: true }).waitFor();
     expect(await page.getByRole("heading", { level: 1 }).textContent()).toBe("First question");
     // The reply's Markdown, shown as such.
     expect(await page.locator(".message.assistant strong").textContent()).toBe("Hello");
     const sidebar = page.getByRole("navigation", { name: "Sidebar" });
     await sidebar.getByRole("button", { name: "New conversation" }).click();
+    await page
+      .getByRole("dialog", { name: "New conversation" })
+      .getByRole("button", { name: "Create conversation" })
+      .click();
     await page.getByText("Write what you want done in project.").waitFor();
-    const listed = page.getByRole("list", { name: "Conversations in project" });
+    const listed = page.getByRole("list", { name: "Conversations", exact: true });
     await listed.getByRole("button", { name: "First question" }).click();
     await page.getByRole("log").getByText("First question").waitFor();
     expect(await page.getByRole("heading", { level: 1 }).textContent()).toBe("First question");
@@ -486,6 +755,47 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     await expect
       .poll(() => page.locator(".run-view details pre").textContent())
       .toMatch(/^Run run-/);
+  });
+
+  it("sends a message to the orchestrator: it is planned with the saved leader and team", async () => {
+    crew = { leader: "fake/deep", team: "fake/mid" };
+    await open();
+    await page.getByRole("button", { name: "Orchestrator", exact: true }).click();
+    await page.getByRole("textbox", { name: "Message" }).fill("Two files");
+    await page.getByRole("button", { name: "Plan it" }).click();
+    // The Runs view opens with the plan, waiting for approval: nothing runs yet.
+    await page.getByRole("heading", { name: "Plan: Two files" }).waitFor();
+    expect(planSettings).toMatchObject({ leader: "fake/deep", team: "fake/mid" });
+    expect(await page.getByRole("button", { name: "Start the run" }).isVisible()).toBe(true);
+    // The choice is kept for the next message.
+    await page.reload();
+    expect(
+      await page
+        .getByRole("button", { name: "Orchestrator", exact: true })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("chooses a run's leader and its team, and saves them as the default", async () => {
+    multiProviders = true;
+    await open();
+    await page.getByRole("button", { name: "Runs" }).click();
+    await page.getByText("New run").click();
+    await page.getByText("Leader and team:").click();
+    await page.getByRole("combobox", { name: "Leader" }).selectOption("other");
+    // Fake works with any of its models; of Other, only Mid.
+    await page
+      .getByRole("group", { name: "Other models" })
+      .getByRole("checkbox", { name: "Mid" })
+      .check();
+    await page.getByRole("checkbox", { name: /Fake any of its models/ }).check();
+    await page.getByRole("button", { name: "Save as default" }).click();
+    await page.getByText("Saved: runs from here and the terminal use it.").waitFor();
+    expect(crew).toEqual({ leader: "other", team: "fake,other/mid" });
+    await page.getByRole("textbox", { name: "What to build" }).fill("Two files");
+    await page.getByRole("button", { name: "Plan it" }).click();
+    await page.getByRole("heading", { name: "Plan: Two files" }).waitFor();
+    expect(planSettings).toMatchObject({ leader: "other", team: "fake,other/mid" });
   });
 
   it("pauses a run from the page, resumes it, and cancels another", async () => {
@@ -551,11 +861,10 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
   it("shows each provider's usage as /usage does, and switches one off", async () => {
     await open();
     await page.getByRole("button", { name: "Providers" }).click();
-    await page.getByRole("heading", { name: "Fake" }).waitFor();
+    await page.getByRole("heading", { name: "Fake", exact: true }).waitFor();
     expect(await page.locator("meter").getAttribute("value")).toBe("0.42");
     expect(await page.locator(".limit").textContent()).toBe("Session42% resets in 3 h");
     await page.getByText("Your Fake plan").waitFor();
-    await page.getByRole("heading", { name: /^This session \(/ }).waitFor();
     const toggle = page.getByRole("switch", { name: "Switched on" });
     expect(await toggle.isChecked()).toBe(true);
     await toggle.uncheck();
@@ -566,12 +875,55 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     expect(await page.locator(".provider .badge").first().textContent()).toBe("not ready");
   });
 
-  it("shows the palace: a room, what is known there, the health, and a memory with its history", async () => {
+  it("lists the memories first, and draws the one opened with a memory's facts and engrams", async () => {
     await open();
     await page
       .getByRole("navigation", { name: "Sidebar" })
       .getByRole("button", { name: "Memory" })
       .click();
+    const memories = page.getByRole("list", { name: "Memories" });
+    await memories.getByRole("button", { name: /No project/ }).click();
+    await page.getByRole("heading", { name: "No project", level: 2 }).waitFor();
+    await page.getByRole("img", { name: "The memory's graph: 3 memories" }).waitFor();
+    // Drawn by the GPU: a WebGL canvas.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          `[...document.querySelectorAll(".graph-canvas canvas")].some((c) => c.getContext("webgl2") !== null || c.getContext("webgl") !== null)`,
+        ),
+      )
+      .toBe(true);
+    // Found by its title: its facts, its group facts and its engrams.
+    await page.getByRole("searchbox", { name: "Find a memory in the graph" }).fill("prices");
+    await page.keyboard.press("Enter");
+    const panel = page.getByRole("complementary");
+    await panel.getByRole("heading", { name: "Prices are in cents" }).waitFor();
+    await panel.getByText("supports").waitFor();
+    await panel.getByText(/decided_together/).waitFor();
+    await panel.getByText("62% · coactivation · 4 uses: Refunds take a week").waitFor();
+    expect(engramsAsked).toEqual(["n1"]);
+    // Another memory from its facts.
+    await panel.getByRole("button", { name: "Checkout uses Stripe" }).click();
+    await panel.getByRole("heading", { name: "Checkout uses Stripe" }).waitFor();
+    await page.getByRole("button", { name: "← Memories" }).click();
+    await memories.waitFor();
+  });
+
+  it("shows the palace: a room, what is known there, the health, and a memory with its history", async () => {
+    registered = [{ name: "shop", path: repo, namespace: "shop", added: "" }];
+    await open();
+    await page
+      .getByRole("navigation", { name: "Sidebar" })
+      .getByRole("button", { name: "Memory" })
+      .click();
+    // The memories first; the conversation's own opens its graph, palace and search.
+    await page
+      .getByRole("list", { name: "Memories" })
+      .getByRole("button", { name: /shop/ })
+      .click();
+    await page.getByRole("img", { name: "The memory's graph: 3 memories" }).waitFor();
+    await page.getByText("3 memories · 1 facts · 1 group facts").waitFor();
+    await page.getByText("Palace, search and health").click();
     await page.getByRole("button", { name: /General/ }).click();
     await page.getByRole("heading", { name: "Room: General" }).waitFor();
     expect(await page.locator(".reflection p").first().textContent()).toBe(

@@ -164,3 +164,28 @@ describe("write_file and edit_file", () => {
     ).toBe("Edited src/a.ts: 2 replacements.");
   });
 });
+
+describe("a project's other folders", () => {
+  it("are read, listed and searched by their whole path; anything else stays refused", async () => {
+    const more = Object.fromEntries(
+      fileTools(new Workspace(root, [outside])).map((t) => [t.name, t]),
+    );
+    const call = async (name: string, input: Record<string, unknown>) => {
+      const tool = more[name];
+      if (!tool) throw new Error(name);
+      const reply = await tool.run(input, { signal });
+      return typeof reply === "string" ? reply : reply.text;
+    };
+    const file = join(outside, "secret.txt");
+    expect(await call("read_file", { path: file })).toContain("outside");
+    expect(await call("list_files", { path: outside })).toContain("secret.txt");
+    expect(await call("search_files", { pattern: "outside", path: outside })).toContain(
+      "secret.txt",
+    );
+    // Its main folder works as before, relative to it.
+    expect(await call("read_file", { path: "src/a.ts" })).toContain("export const a");
+    await expect(call("read_file", { path: join(tmpdir(), "elsewhere.txt") })).rejects.toThrow(
+      /outside the project's folders/,
+    );
+  });
+});

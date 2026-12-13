@@ -1,6 +1,12 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { describeCall, type AgentSession } from "../app/session.js";
+import { detectProject } from "../memory/project.js";
+import type { GraphEngram, MemoryGraph } from "../app/memory-graph.js";
 import { isPermissionMode } from "../agent/permissions.js";
 import { ModelError } from "../model/index.js";
 import { controlRun } from "../orchestrator/control.js";
@@ -11,6 +17,8 @@ import { describeReplan, type ReplanProposal } from "../orchestrator/replan.js";
 import type { Route } from "../orchestrator/router.js";
 import { liveness } from "../orchestrator/supervisor.js";
 import { describeReport } from "../orchestrator/telemetry.js";
+import type { ProjectEntry } from "../projects.js";
+import type { Provider } from "../providers/types.js";
 
 /**
  * Phase E2: the web interface's API, over the services the command line
@@ -49,15 +57,32 @@ export interface WebRunSettings {
   readonly workers?: number;
   readonly review?: boolean;
   readonly leader?: string;
+  /** The workers apart from the leader: `provider/model,provider` (AGENT_TEAM's format). */
+  readonly team?: string;
+  /** Every task on light models at low effort (`run --light`). */
+  readonly light?: boolean;
+  /** Limits for the whole run (`--max-tokens`, `--max-work`, `--max-retries`): reaching one pauses it. */
+  readonly limits?: {
+    readonly tokens?: number;
+    readonly workMs?: number;
+    readonly retries?: number;
+  };
 }
 
 /** A provider as the browser sees it. */
+/** Why a provider cannot answer now. */
+export type ProviderProblem =
+  "off" | "not-installed" | "signed-out" | "no-subscription" | "quota" | "timeout" | "error";
+
 export interface WebProvider {
   readonly id: string;
   readonly name: string;
   readonly enabled: boolean;
-  readonly ready: boolean;
-  readonly detail: string;
+  /** Unset until it is checked (`GET /api/providers/:id/status`). */
+  readonly ready?: boolean;
+  readonly detail?: string;
+  /** Why it cannot answer, when it cannot ("quota" may still be ready, its window spent). */
+  readonly problem?: ProviderProblem;
   /** Its plan's windows as the provider reports them (as /usage shows them), when it says. */
   readonly usage?: {
     readonly limits: readonly {
@@ -72,15 +97,60 @@ export interface WebProvider {
 
 export interface WebApiOptions {
   /** The chat session, started on first use. */
-  readonly session: () => Promise<AgentSession>;
+  readonly session: (cwd?: string) => Promise<AgentSession>;
   /** An orchestrator for the project, with these settings and callbacks. */
   readonly orchestrator: (
     settings: WebRunSettings,
     extra: Partial<OrchestratorOptions>,
+    cwd?: string,
   ) => Promise<Orchestrator>;
+  /**
+   * Where conversations outside any project live: a folder of the agent's
+   * own, not in a project, so they share the memory outside projects (the
+   * shared namespace). Without it, the folder the server started in.
+   */
+  readonly home?: string;
+  /**
+   * A memory's graph, and a memory's engrams: a project's (by its folder) or,
+   * with null, the one outside projects. Only reads.
+   */
+  readonly graph?: {
+    read: (project: string | null) => Promise<MemoryGraph>;
+    engrams: (project: string | null, node: string) => Promise<GraphEngram[]>;
+  };
+  /** The memory upkeep report for the session's project (`/upkeep`): it changes nothing. */
+  readonly upkeep?: (session: AgentSession) => Promise<string>;
+  /** The saved leader and team of runs (AGENT_LEADER, AGENT_TEAM), as /leader and /team keep them. */
+  readonly team?: {
+    read(): { leader: string; team: string };
+    save(choice: { leader?: string; team?: string }): void;
+  };
+  readonly projects?: {
+    list(): readonly ProjectEntry[];
+    /** No path: a folder of its own; `folders`: others it also works in. */
+    add(path: string | undefined, name?: string, folders?: readonly string[]): ProjectEntry;
+    remove?(name: string): boolean;
+  };
+  readonly mode?: {
+    read(): {
+      auto: boolean;
+      members: readonly string[];
+      models: Readonly<Record<string, readonly string[]>>;
+    };
+    setAuto(auto: boolean): void;
+    setMembers(members: readonly string[]): void;
+    setModels(models: Readonly<Record<string, readonly string[]>>): void;
+    chooseProvider(id: string): Provider | undefined;
+    providerFor?(id: string): Provider | undefined;
+    activeProvider(): Provider;
+    modelsFor(id: string): Promise<readonly { id: string; name: string }[]>;
+  };
   /** The providers and their switches; without it, none are listed. */
   readonly providers?: {
+    /** At once: the switches, and what an earlier check found. */
     list(): Promise<readonly WebProvider[]>;
+    /** Whether one can answer now, and if not why; `fresh` asks again. */
+    check?(id: string, fresh?: boolean): Promise<WebProvider | undefined>;
     setEnabled(id: string, enabled: boolean): string | undefined;
   };
   /** Lines for a plan, as the command line prints them. */
@@ -106,6 +176,7 @@ export class WebApi {
   #seq = 0;
 
   #session: Promise<AgentSession> | undefined;
+  #projectPath: string | undefined;
   #turn: { id: string; controller: AbortController; done: Promise<void> } | undefined;
 
   readonly #approvals = new Map<string, { approval: Approval; answer: (allow: boolean) => void }>();
@@ -187,24 +258,46 @@ export class WebApi {
   // ---- chat ---------------------------------------------------------------
 
   async #chat(): Promise<AgentSession> {
-    this.#session ??= this.#options.session().then((session) => {
-      session.approve = (call, tool, decision) => {
-        const detail = tool.describe?.(call.input);
-        return this.#ask(
-          {
-            kind: "tool",
-            tool: tool.name,
-            action: describeCall(call),
-            reason: decision.reason ?? "",
-            ...(this.#turn ? { turn: this.#turn.id } : {}),
-            ...(detail ? { detail: detail.slice(0, 4000) } : {}),
-          },
-          this.#turn?.controller.signal,
-        );
-      };
-      return session;
-    });
+    this.#session ??= this.#options
+      .session(this.#projectPath ?? this.#options.home)
+      .then((session) => this.#attach(session));
     return this.#session;
+  }
+
+  /** Opens the conversations of a project, or (undefined) those outside any project. */
+  async #switchTo(path: string | undefined): Promise<void> {
+    const current = await this.#chat();
+    const folder = path ?? this.#options.home;
+    if (folder !== undefined && current.memory.project.path === detectProject(folder).path) {
+      this.#projectPath = path;
+      return;
+    }
+    const next = this.#attach(await this.#options.session(folder));
+    await current.close();
+    (await this.#reader?.catch(() => undefined))?.close();
+    this.#reader = undefined;
+    for (const held of this.#plans.values()) held.orchestrator.close();
+    this.#plans.clear();
+    this.#projectPath = path;
+    this.#session = Promise.resolve(next);
+  }
+
+  #attach(session: AgentSession): AgentSession {
+    session.approve = (call, tool, decision) => {
+      const detail = tool.describe?.(call.input);
+      return this.#ask(
+        {
+          kind: "tool",
+          tool: tool.name,
+          action: describeCall(call),
+          reason: decision.reason ?? "",
+          ...(this.#turn ? { turn: this.#turn.id } : {}),
+          ...(detail ? { detail: detail.slice(0, 4000) } : {}),
+        },
+        this.#turn?.controller.signal,
+      );
+    };
+    return session;
   }
 
   async #state(): Promise<ApiAnswer> {
@@ -212,6 +305,9 @@ export class WebApi {
     return ok({
       project: session.memory.project.name,
       path: session.memory.project.path,
+      gitRoot: session.memory.project.path
+        ? (await git(session.memory.project.path, ["rev-parse", "--show-toplevel"])) || null
+        : null,
       branch: session.memory.project.path
         ? (await git(session.memory.project.path, ["branch", "--show-current"])) || null
         : null,
@@ -219,10 +315,14 @@ export class WebApi {
       model: session.model,
       effort: session.effort ?? null,
       efforts: session.provider.efforts(session.model),
+      mode: this.#options.mode?.read(),
       permissions: { mode: session.permissionMode, scope: session.permissionScope },
       busy: this.#turn !== undefined,
       turn: this.#turn?.id ?? null,
       running: this.#running?.runId ?? null,
+      home: this.#options.home !== undefined,
+      // In a project, or in the conversations outside any.
+      inProject: this.#projectPath !== undefined || this.#options.home === undefined,
       approvals: this.approvals(),
       conversation: {
         id: session.conversation.id,
@@ -238,8 +338,8 @@ export class WebApi {
     });
   }
 
-  async #send(body: Record<string, unknown>): Promise<ApiAnswer> {
-    const text = typeof body.text === "string" ? body.text.trim() : "";
+  async #send(body: Record<string, unknown>, checkpoint = false): Promise<ApiAnswer> {
+    const text = checkpoint ? "/checkpoint" : typeof body.text === "string" ? body.text.trim() : "";
     if (text === "") return fail(400, 'Send the message as JSON: {"text": "…"}.');
     if (text.length > MAX_TEXT) return fail(413, "That message is too long.");
     if (this.#turn) return fail(409, "A message is being answered: wait, or cancel it.");
@@ -247,8 +347,9 @@ export class WebApi {
     const id = randomUUID();
     const controller = new AbortController();
     this.#publish("turn_started", { turn: id, text });
+    // A checkpoint is a turn of its own: the model saves where the work stands.
     const done = session
-      .send(text, {
+      .send(checkpoint ? session.memory.endOfSession() : text, {
         signal: controller.signal,
         onEvent: (event) => {
           if (event.type === "text") this.#publish("text", { turn: id, text: event.text });
@@ -310,45 +411,49 @@ export class WebApi {
   // ---- runs ---------------------------------------------------------------
 
   async #store() {
-    this.#reader ??= this.#options.orchestrator({}, {});
+    this.#reader ??= this.#options.orchestrator({}, {}, this.#projectPath);
     return (await this.#reader).store;
   }
 
   /** An orchestrator whose changes and questions reach the browser. */
   #runner(settings: WebRunSettings, runId: () => string | undefined): Promise<Orchestrator> {
-    return this.#options.orchestrator(settings, {
-      onChange: (change) => {
-        const run = runId();
-        if (change.type === "task") {
-          this.#publish("task", {
-            run,
-            task: change.task,
-            state: change.state,
-            ...(change.reason === undefined ? {} : { reason: change.reason }),
+    return this.#options.orchestrator(
+      settings,
+      {
+        onChange: (change) => {
+          const run = runId();
+          if (change.type === "task") {
+            this.#publish("task", {
+              run,
+              task: change.task,
+              state: change.state,
+              ...(change.reason === undefined ? {} : { reason: change.reason }),
+            });
+          } else {
+            this.#publish("run", {
+              run,
+              state: change.state,
+              ...(change.reason === undefined ? {} : { reason: change.reason }),
+            });
+          }
+        },
+        onDelivered: (info) => {
+          this.#publish("delivered", { run: runId(), ...info });
+        },
+        ask: (question: Question) => {
+          const run = runId();
+          return this.#ask({
+            kind: "run",
+            action: question.action,
+            reason: question.reason,
+            ...(question.worker ? { worker: question.worker } : {}),
+            ...(question.task ? { task: question.task } : {}),
+            ...(run ? { run } : {}),
           });
-        } else {
-          this.#publish("run", {
-            run,
-            state: change.state,
-            ...(change.reason === undefined ? {} : { reason: change.reason }),
-          });
-        }
+        },
       },
-      onDelivered: (info) => {
-        this.#publish("delivered", { run: runId(), ...info });
-      },
-      ask: (question: Question) => {
-        const run = runId();
-        return this.#ask({
-          kind: "run",
-          action: question.action,
-          reason: question.reason,
-          ...(question.worker ? { worker: question.worker } : {}),
-          ...(question.task ? { task: question.task } : {}),
-          ...(run ? { run } : {}),
-        });
-      },
-    });
+      this.#projectPath,
+    );
   }
 
   #drive(runId: string, orchestrator: Orchestrator): ApiAnswer {
@@ -417,6 +522,8 @@ export class WebApi {
         };
       }),
       risks: planned.plan.risks,
+      ...(planned.leader ? { leader: planned.leader } : {}),
+      ...(planned.leaderMissing ? { leaderMissing: planned.leaderMissing } : {}),
       lines: this.#options.describePlan?.(planned) ?? [],
     });
   }
@@ -529,6 +636,12 @@ export class WebApi {
         break;
       case "chat":
         if (!reading && !b) return this.#send(body);
+        if (!reading && b === "checkpoint" && !c) return this.#send(body, true);
+        if (!reading && b === "fresh" && !c) {
+          if (this.#turn) return fail(409, "Wait for the current answer.");
+          const session = await this.#chat();
+          return ok({ notice: await session.freeContext("asked for (fresh, from the page)") });
+        }
         if (!reading && b === "cancel" && !c) {
           if (!this.#turn) return ok({ cancelled: false });
           this.#turn.controller.abort();
@@ -548,16 +661,199 @@ export class WebApi {
         break;
       case "sessions": {
         const session = await this.#chat();
+        // Another project's conversations (or, with "", those outside any), without opening it.
+        if (reading && !b && typeof body.project === "string") {
+          const folder =
+            body.project === ""
+              ? this.#options.home
+              : this.#options.projects?.list().find((p) => p.path === body.project)?.path;
+          if (folder === undefined) return fail(404, "That project is not in the project list.");
+          return ok({
+            sessions: session.store.list(detectProject(folder, process.env.AGENT_PROJECT).name),
+          });
+        }
         if (reading && !b) return ok({ sessions: session.conversations() });
         if (this.#turn && !reading)
           return fail(409, "A message is being answered: wait, or cancel it.");
         if (!reading && b === "new" && !c) {
+          const provider =
+            body.provider === undefined
+              ? undefined
+              : typeof body.provider === "string"
+                ? this.#options.mode?.providerFor?.(body.provider)
+                : undefined;
+          if (body.provider !== undefined && !provider)
+            return fail(400, "Choose a provider that is connected and switched on.");
           await session.newConversation();
+          if (provider) await session.setProvider(provider);
           return ok({ conversation: session.conversation.id });
         }
         if (!reading && b && c === "resume" && !d) {
+          const saved = session.store.load(session.memory.project.name, b);
+          if (!saved) return fail(404, "No such conversation.");
+          const provider = saved.provider
+            ? this.#options.mode?.providerFor?.(saved.provider)
+            : undefined;
+          // Its provider switched off or gone, it still opens: it goes on with the one in use.
+          const unavailable =
+            saved.provider !== undefined &&
+            saved.provider !== session.provider.id &&
+            this.#options.mode?.providerFor !== undefined &&
+            !provider;
           const resumed = await session.resume(b);
-          return resumed ? ok({ conversation: resumed.id }) : fail(404, "No such conversation.");
+          if (!resumed) return fail(404, "No such conversation.");
+          if (provider) {
+            const model = saved.model;
+            await session.setProvider(provider);
+            if (model && model !== session.model) await session.setModel(model);
+          }
+          return ok({
+            conversation: resumed.id,
+            ...(unavailable
+              ? {
+                  notice: `${saved.provider ?? ""} is switched off or not ready: this conversation goes on with ${session.provider.name}.`,
+                }
+              : {}),
+          });
+        }
+        if (!reading && b && c === "delete" && !d) {
+          if (b === session.conversation.id) return fail(409, "Open another conversation first.");
+          return session.deleteConversation(b)
+            ? ok({ deleted: true })
+            : fail(404, "No such conversation.");
+        }
+        break;
+      }
+      case "folders": {
+        // The folder picker: the folders (never the files) in a folder on this computer.
+        if (!reading || b) break;
+        return ok(await listFolders(body.path));
+      }
+      case "projects": {
+        const projects = this.#options.projects;
+        if (!projects) break;
+        if (reading && !b) {
+          const current = (await this.#chat()).memory.project;
+          return ok({ projects: projects.list(), current });
+        }
+        if (this.#turn || this.#running) return fail(409, "Wait for the current work to finish.");
+        if (!reading && b === "new" && !c) {
+          // The folder is optional (then the project gets one of its own); others may join it.
+          const path = body.path === undefined || body.path === "" ? undefined : body.path;
+          const folders = body.folders ?? [];
+          if (!Array.isArray(folders) || folders.length > 20)
+            return fail(400, "Choose up to 20 other folders.");
+          for (const folder of [path, ...(folders as unknown[])]) {
+            if (folder === undefined) continue;
+            const why = localFolderProblem(folder);
+            if (why) return fail(400, why);
+          }
+          const name =
+            typeof body.name === "string" && body.name.trim() !== "" ? body.name : undefined;
+          if (path === undefined && name === undefined)
+            return fail(400, "Name the project, or choose its folder.");
+          try {
+            return ok({
+              project: projects.add(path as string | undefined, name, folders as string[]),
+            });
+          } catch (error) {
+            return fail(400, error instanceof Error ? error.message : String(error));
+          }
+        }
+        if (!reading && b === "select" && !c) {
+          // null: back to the conversations outside any project.
+          if (body.path === null && this.#options.home !== undefined) {
+            await this.#switchTo(undefined);
+            return ok({ project: null });
+          }
+          const target = projects.list().find((p) => p.path === body.path);
+          if (!target) return fail(404, "That project is not in the project list.");
+          await this.#switchTo(target.path);
+          return ok({ project: target });
+        }
+        if (!reading && b === "remove" && !c) {
+          const target = projects.list().find((p) => p.path === body.path);
+          if (!target) return fail(404, "That project is not in the project list.");
+          // Its conversations, when asked, go too: read where they are kept before it leaves.
+          const session = await this.#chat();
+          const store = session.store;
+          const name = detectProject(target.path, process.env.AGENT_PROJECT).name;
+          const open = session.memory.project.path === target.path;
+          // The open project leaves: the page goes on outside projects (or, with no such place, stays).
+          if (open && this.#options.home !== undefined) await this.#switchTo(undefined);
+          else if (open)
+            return fail(409, "Open another project before removing this one from the list.");
+          if (!projects.remove?.(target.name))
+            return fail(409, "Could not remove the project from the list.");
+          let deleted = 0;
+          if (body.conversations === true)
+            for (const saved of store.list(name)) if (store.remove(name, saved.id)) deleted++;
+          return ok({ removed: true, conversations: deleted, switched: open });
+        }
+        break;
+      }
+      case "team": {
+        const team = this.#options.team;
+        if (!team || b) break;
+        if (reading) return ok(team.read());
+        const settings = runSettings({ leader: body.leader, team: body.team });
+        if (typeof settings === "string") return fail(400, settings);
+        if (settings.leader === undefined && settings.team === undefined)
+          return fail(400, "Choose a leader, a team, or both.");
+        try {
+          team.save({
+            ...(settings.leader === undefined ? {} : { leader: settings.leader }),
+            ...(settings.team === undefined ? {} : { team: settings.team }),
+          });
+        } catch (error) {
+          return fail(400, error instanceof Error ? error.message : String(error));
+        }
+        return ok(team.read());
+      }
+      case "mode": {
+        const mode = this.#options.mode;
+        if (!mode) break;
+        if (reading && !b) return ok(mode.read());
+        if (!reading && !b) {
+          if (this.#turn) return fail(409, "Wait for the current answer.");
+          if (typeof body.auto === "boolean") {
+            mode.setAuto(body.auto);
+            await (await this.#chat()).setProvider(mode.activeProvider());
+          } else if (
+            Array.isArray(body.members) &&
+            body.members.every((m) => typeof m === "string" && PROVIDER_ID.test(m))
+          ) {
+            try {
+              mode.setMembers(body.members);
+            } catch (error) {
+              return fail(400, error instanceof Error ? error.message : String(error));
+            }
+          } else if (
+            body.models &&
+            typeof body.models === "object" &&
+            !Array.isArray(body.models)
+          ) {
+            const models = body.models as Record<string, unknown>;
+            // Saved in the settings file: only names that cannot break its lines or its format.
+            if (
+              !Object.entries(models).every(
+                ([id, list]) =>
+                  PROVIDER_ID.test(id) &&
+                  Array.isArray(list) &&
+                  list.length <= 200 &&
+                  list.every((m) => typeof m === "string" && MODEL_ID.test(m)),
+              )
+            )
+              return fail(400, "Models must be lists of model ids, under known provider ids.");
+            try {
+              mode.setModels(models as Record<string, string[]>);
+            } catch (error) {
+              return fail(400, error instanceof Error ? error.message : String(error));
+            }
+          } else {
+            return fail(400, "Choose Auto, its providers, or its models.");
+          }
+          return ok(mode.read());
         }
         break;
       }
@@ -601,6 +897,16 @@ export class WebApi {
       case "providers": {
         const providers = this.#options.providers;
         if (reading && !b) return ok({ providers: providers ? await providers.list() : [] });
+        if (reading && b && c === "status" && !d) {
+          const found = providers?.check
+            ? await providers.check(b, body.fresh === "1")
+            : (await providers?.list())?.find((p) => p.id === b);
+          return found ? ok(found) : fail(404, `No provider ${b}.`);
+        }
+        if (reading && b && c === "models" && !d) {
+          const mode = this.#options.mode;
+          return mode ? ok({ models: await mode.modelsFor(b) }) : fail(404, "No model list.");
+        }
         if (!reading && b && !c) {
           if (typeof body.enabled !== "boolean") return fail(400, 'Send {"enabled": true|false}.');
           const said = providers?.setEnabled(b, body.enabled);
@@ -662,7 +968,27 @@ export class WebApi {
         break;
       }
       case "memory": {
+        if (reading && (b === "graph" || b === "engrams") && !c && this.#options.graph) {
+          const project = body.project === undefined || body.project === "" ? null : body.project;
+          if (project !== null && typeof project !== "string") return fail(400, "Name a project.");
+          try {
+            if (b === "graph") return ok(await this.#options.graph.read(project));
+            if (typeof body.node !== "string" || !/^[\w-]{1,64}$/.test(body.node))
+              return fail(400, "Name a memory: ?node=<id>.");
+            return ok({ engrams: await this.#options.graph.engrams(project, body.node) });
+          } catch (error) {
+            if (error instanceof NotAProject) return fail(404, error.message);
+            return fail(502, error instanceof Error ? error.message : String(error));
+          }
+        }
         const session = await this.#chat();
+        if (reading && b === "upkeep" && !c && this.#options.upkeep) {
+          try {
+            return ok({ text: await this.#options.upkeep(session) });
+          } catch (error) {
+            return fail(502, error instanceof Error ? error.message : String(error));
+          }
+        }
         if (reading && b === "palace" && !c) {
           return memoryAnswer(await session.vault.call("palace_map", {}));
         }
@@ -719,6 +1045,16 @@ export class WebApi {
   async #model(body: Record<string, unknown>): Promise<ApiAnswer> {
     if (this.#turn) return fail(409, "A message is being answered: wait, or cancel it.");
     const session = await this.#chat();
+    if (body.provider !== undefined) {
+      if (typeof body.provider !== "string") return fail(400, "Name a provider.");
+      // For this conversation only, or (by default) also as the agent's provider.
+      const provider =
+        body.conversation === true
+          ? this.#options.mode?.providerFor?.(body.provider)
+          : this.#options.mode?.chooseProvider(body.provider);
+      if (!provider) return fail(404, "No such provider or it is switched off.");
+      await session.setProvider(provider);
+    }
     if (body.model !== undefined) {
       if (typeof body.model !== "string" || body.model.trim() === "") {
         return fail(400, 'Name a model: {"model": "…"}.');
@@ -728,7 +1064,8 @@ export class WebApi {
     if (body.effort !== undefined) {
       if (
         typeof body.effort !== "string" ||
-        !session.provider.efforts(session.model).includes(body.effort)
+        (body.effort !== "default" &&
+          !session.provider.efforts(session.model).includes(body.effort))
       ) {
         return fail(
           400,
@@ -754,6 +1091,63 @@ export class WebApi {
 }
 
 /** What Grafeno answered: its text, and its data when it gave some. */
+/**
+ * Why a folder cannot be a project's: it must be an absolute path on this
+ * computer, not a network share (\\server\share, //server/share) nor a
+ * device path (\\?\, \\.\), which the agent would create and work in.
+ */
+function localFolderProblem(folder: unknown): string | undefined {
+  if (typeof folder !== "string" || !isAbsolute(folder))
+    return "Choose an absolute folder path for the project.";
+  if (/^[\\/]{2}/.test(folder) || folder.includes("\0"))
+    return "Choose a folder on this computer, not a network or device path.";
+  return undefined;
+}
+
+/** A folder's folders for the picker, its parent, and where one may start (drives, home). */
+async function listFolders(asked: unknown): Promise<{
+  path: string;
+  parent: string | null;
+  folders: { name: string; path: string }[];
+  roots: { name: string; path: string }[];
+  problem?: string;
+}> {
+  const home = homedir();
+  const roots = [
+    { name: "Home", path: home },
+    ...(process.platform === "win32"
+      ? "CDEFGHIJKLMNOPQRSTUVWXYZ"
+          .split("")
+          .map((letter) => `${letter}:\\`)
+          .filter((drive) => existsSync(drive))
+          .map((drive) => ({ name: drive, path: drive }))
+      : [{ name: "/", path: "/" }]),
+  ];
+  const path =
+    typeof asked === "string" && asked !== "" && !localFolderProblem(asked) ? resolve(asked) : home;
+  const parent = dirname(path) === path ? null : dirname(path);
+  try {
+    const entries = await readdir(path, { withFileTypes: true });
+    const folders = entries
+      .filter((e) => e.isDirectory() && !e.name.startsWith(".") && !e.name.startsWith("$"))
+      .map((e) => ({ name: e.name, path: join(path, e.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    return { path, parent, folders, roots };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return {
+      path,
+      parent,
+      folders: [],
+      roots,
+      problem: code === "EPERM" || code === "EACCES" ? "Not allowed to read it." : "Not found.",
+    };
+  }
+}
+
+/** Thrown by a graph reader asked for a folder that is not one of the projects. */
+export class NotAProject extends Error {}
+
 function memoryAnswer(answer: { text: string; isError: boolean; data?: unknown }): ApiAnswer {
   return answer.isError
     ? fail(502, answer.text)
@@ -765,7 +1159,15 @@ export function runSettings(value: unknown): WebRunSettings | string {
   if (value === undefined || value === null) return {};
   if (typeof value !== "object" || Array.isArray(value)) return "settings must be an object";
   const v = value as Record<string, unknown>;
-  const out: { mode?: Autonomy; workers?: number; review?: boolean; leader?: string } = {};
+  const out: {
+    mode?: Autonomy;
+    workers?: number;
+    review?: boolean;
+    leader?: string;
+    team?: string;
+    light?: boolean;
+    limits?: { tokens?: number; workMs?: number; retries?: number };
+  } = {};
   if (v.mode !== undefined) {
     if (!(AUTONOMY as readonly unknown[]).includes(v.mode)) {
       return `mode is one of ${AUTONOMY.join(", ")}`;
@@ -788,13 +1190,57 @@ export function runSettings(value: unknown): WebRunSettings | string {
     out.review = v.review;
   }
   if (v.leader !== undefined) {
-    if (typeof v.leader !== "string" || !/^[\w.-]+(\/[\w.:-]+)?$/.test(v.leader)) {
+    if (typeof v.leader !== "string" || (v.leader !== "" && !assignee(v.leader))) {
       return "leader is provider or provider/model";
     }
     out.leader = v.leader;
   }
+  if (v.team !== undefined) {
+    if (
+      typeof v.team !== "string" ||
+      v.team.length > 4000 ||
+      (v.team !== "" && !v.team.split(",").every((entry) => assignee(entry.trim())))
+    ) {
+      return "team is provider/model or provider entries, comma-separated";
+    }
+    out.team = v.team;
+  }
+  if (v.light !== undefined) {
+    if (typeof v.light !== "boolean") return "light is true or false";
+    out.light = v.light;
+  }
+  if (v.limits !== undefined) {
+    if (typeof v.limits !== "object" || v.limits === null || Array.isArray(v.limits))
+      return "limits is an object";
+    const raw = v.limits as Record<string, unknown>;
+    const limits: { tokens?: number; workMs?: number; retries?: number } = {};
+    for (const key of ["tokens", "workMs", "retries"] as const) {
+      const value = raw[key];
+      if (value === undefined || value === null) continue;
+      if (typeof value !== "number" || !Number.isInteger(value) || value <= 0)
+        return `limits.${key} is a whole number above 0`;
+      limits[key] = value;
+    }
+    if (Object.keys(limits).length > 0) out.limits = limits;
+  }
   return out;
 }
+
+/** `provider` or `provider/model`, with ids that cannot break a settings line. */
+function assignee(value: string): boolean {
+  const at = value.indexOf("/");
+  const provider = at < 0 ? value : value.slice(0, at);
+  return PROVIDER_ID.test(provider) && (at < 0 || MODEL_ID.test(value.slice(at + 1)));
+}
+
+/** A provider's id, as the registry names them ("claude-code", "lm-studio"). */
+const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/**
+ * A model's id as providers write them ("gpt-5.5", "qwen2.5:7b",
+ * "openai/gpt-oss-20b"): no spaces, no line breaks, and none of the
+ * settings' own separators (`,` and `;`).
+ */
+const MODEL_ID = /^[\w.:/@+-]{1,200}$/;
 
 /** Runs a reading git command in the project; empty when git is not there or refuses. */
 function git(cwd: string, args: readonly string[]): Promise<string> {

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { get, post } from "./api.js";
+import { CrewPicker, useSavedCrew, type Crew } from "./Team.js";
 
 /** A run as `GET /api/runs` lists it. */
 interface RunRow {
@@ -41,6 +42,16 @@ interface Plan {
     readonly dependsOn: readonly string[];
   }[];
   readonly risks: readonly string[];
+  /** Who leads it, when a leader was chosen. */
+  readonly leader?: string;
+  /** The leader chosen, when it could not lead (its provider not ready). */
+  readonly leaderMissing?: string;
+}
+
+/** A request sent from the conversation in Orchestrator mode: planned at once. */
+export interface Orchestrate {
+  readonly text: string;
+  readonly at: number;
 }
 
 const ENDED = new Set(["completed", "cancelled"]);
@@ -52,8 +63,13 @@ const when = (iso: string) => iso.slice(0, 16).replace("T", " ");
  * replan, and decide a task held in review. `tick` changes with each run
  * event, and the view reads the server again.
  */
-export function Runs(props: { tick: number; act: (run: () => Promise<unknown>) => Promise<void> }) {
-  const { tick, act } = props;
+export function Runs(props: {
+  tick: number;
+  act: (run: () => Promise<unknown>) => Promise<void>;
+  /** A request from the conversation's Orchestrator mode, to plan now. */
+  request?: Orchestrate | undefined;
+}) {
+  const { tick, act, request } = props;
   const [runs, setRuns] = useState<readonly RunRow[] | undefined>();
   const [selected, setSelected] = useState<string | undefined>();
   const [detail, setDetail] = useState<RunDetail | undefined>();
@@ -74,6 +90,7 @@ export function Runs(props: { tick: number; act: (run: () => Promise<unknown>) =
         <h2 id="runs-heading">Runs</h2>
         <NewRun
           act={act}
+          request={request}
           busy={runs?.some((run) => run.live) ?? false}
           started={(id) => {
             setSelected(id);
@@ -118,31 +135,75 @@ function NewRun(props: {
   /** A run is going on here: one at a time. */
   busy: boolean;
   started: (id: string) => void;
+  request?: Orchestrate | undefined;
 }) {
   const { act, started, busy } = props;
   const [request, setRequest] = useState("");
+  const savedCrew = useSavedCrew();
+  const [crew, setCrew] = useState<Crew | undefined>();
+  const [open, setOpen] = useState(false);
   const [mode, setMode] = useState("controlled");
   const [workers, setWorkers] = useState(3);
   const [review, setReview] = useState(false);
+  const [light, setLight] = useState(false);
+  const [limits, setLimits] = useState({ tokens: "", minutes: "", retries: "" });
   const [planning, setPlanning] = useState(false);
   const [plan, setPlan] = useState<Plan | undefined>();
 
-  const settings = { mode, workers, review };
+  const chosen = crew ?? savedCrew;
+  const whole = (text: string, scale = 1) => {
+    const n = Number(text);
+    return text.trim() !== "" && Number.isFinite(n) && n > 0 ? Math.round(n * scale) : undefined;
+  };
+  const limited = {
+    tokens: whole(limits.tokens),
+    workMs: whole(limits.minutes, 60_000),
+    retries: whole(limits.retries),
+  };
+  const settings = {
+    mode,
+    workers,
+    review,
+    light,
+    ...(Object.values(limited).some((v) => v !== undefined) ? { limits: limited } : {}),
+    ...(chosen ? { leader: chosen.leader, team: chosen.team } : {}),
+  };
+  const planIt = (text: string) => {
+    if (text.trim() === "") return;
+    setPlan(undefined);
+    setPlanning(true);
+    void act(async () => {
+      try {
+        setPlan(await post<Plan>("/api/runs/plan", { request: text, settings }));
+      } finally {
+        setPlanning(false);
+      }
+    });
+  };
+  // A request from the conversation is planned at once, with the saved leader and team.
+  const handled = useRef(0);
+  useEffect(() => {
+    const sent = props.request;
+    if (!sent || sent.at === handled.current || savedCrew === undefined) return;
+    handled.current = sent.at;
+    setOpen(true);
+    setRequest(sent.text);
+    planIt(sent.text);
+    // planIt reads the settings of this render, which is what is wanted.
+  }, [props.request, savedCrew]);
   return (
-    <details className="new-run">
+    <details
+      className="new-run"
+      open={open}
+      onToggle={(e) => {
+        setOpen(e.currentTarget.open);
+      }}
+    >
       <summary>New run</summary>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (request.trim() === "") return;
-          setPlanning(true);
-          void act(async () => {
-            try {
-              setPlan(await post<Plan>("/api/runs/plan", { request, settings }));
-            } finally {
-              setPlanning(false);
-            }
-          });
+          planIt(request);
         }}
       >
         <label>
@@ -191,7 +252,55 @@ function NewRun(props: {
             />
             Cross review
           </label>
+          <label
+            className="check"
+            title="Every task on light models at low effort: the cheapest run"
+          >
+            <input
+              type="checkbox"
+              checked={light}
+              onChange={(e) => {
+                setLight(e.target.checked);
+              }}
+            />
+            Light
+          </label>
         </div>
+        <details className="limits">
+          <summary>Limits: reaching one pauses the run, saying which</summary>
+          <div className="fields">
+            {(
+              [
+                ["tokens", "Max tokens"],
+                ["minutes", "Max work (minutes)"],
+                ["retries", "Max failed attempts"],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key}>
+                {label}
+                <input
+                  type="number"
+                  min={1}
+                  value={limits[key]}
+                  onChange={(e) => {
+                    setLimits({ ...limits, [key]: e.target.value });
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+        </details>
+        {chosen && (
+          <details className="crew-box">
+            <summary>
+              Leader and team:{" "}
+              <span className="muted">
+                {chosen.leader || "no leader"} · {chosen.team || "the providers chosen"}
+              </span>
+            </summary>
+            <CrewPicker crew={chosen} onChange={setCrew} act={act} />
+          </details>
+        )}
         <button type="submit" disabled={planning || request.trim() === ""}>
           {planning ? "Planning…" : "Plan it"}
         </button>
@@ -200,6 +309,18 @@ function NewRun(props: {
       {plan && (
         <section className="plan" aria-labelledby="plan-heading">
           <h3 id="plan-heading">Plan: {plan.goal}</h3>
+          {plan.leader && (
+            <p>
+              Leader: <strong>{plan.leader}</strong> · planned it, gave out the tasks, and audits
+              each one.
+            </p>
+          )}
+          {plan.leaderMissing && (
+            <p role="alert">
+              The leader chosen ({plan.leaderMissing}) is not ready: the router chose the planner,
+              and no task is audited by a leader.
+            </p>
+          )}
           <table>
             <thead>
               <tr>

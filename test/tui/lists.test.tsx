@@ -5,6 +5,7 @@ import type { Provider } from "../../src/providers/types.js";
 import { AutoModelsPanel } from "../../src/tui/auto-models.js";
 import { Picker, matchesQuery, windowStart } from "../../src/tui/picker.js";
 import { Sidebar } from "../../src/tui/sidebar.js";
+import { TeamPanel } from "../../src/tui/team.js";
 
 const wait = (ms = 80) => new Promise((resolve) => setTimeout(resolve, ms));
 const ESC = String.fromCharCode(27);
@@ -199,5 +200,48 @@ describe("local providers in the side panel", () => {
     expect(solo).not.toContain("plan usage");
     expect(solo).not.toContain("checking…");
     alone.unmount();
+  });
+});
+
+describe("the team of runs", () => {
+  const fake = (id: string, name: string, ids: string[]): Provider => ({
+    id,
+    name,
+    signIn: "",
+    status: () => Promise.resolve({ installed: true, signedIn: true, detail: "" }),
+    models: () => Promise.resolve(ids.map((m) => ({ id: m, name: m }))),
+    efforts: () => [],
+    usage: () => Promise.resolve(undefined),
+    modelName: (m) => m,
+    create: () => new FakeModel({ turns: [] }),
+  });
+
+  it("marks a provider with any model, or only some models of another, and saves them as a setting", async () => {
+    let saved: string | undefined;
+    const app = render(
+      <TeamPanel
+        providers={[
+          fake("codex", "Codex", ["gpt-6-sol", "gpt-6-mini"]),
+          fake("claude-code", "Claude Code", ["opus"]),
+        ]}
+        setting="claude-code"
+        onDone={(s) => {
+          saved = s;
+        }}
+      />,
+    );
+    await until(() => (app.lastFrame() ?? "").includes("gpt-6-sol"));
+    // Claude Code came marked, with any of its models.
+    expect(app.lastFrame()).toMatch(/\[✓\] Claude Code/);
+    for (const ch of "sol") app.stdin.write(ch);
+    await until(() => !(app.lastFrame() ?? "").includes("gpt-6-mini"));
+    app.stdin.write("\u001B[B"); // down: from Codex to its gpt-6-sol
+    await wait();
+    app.stdin.write(" ");
+    await wait();
+    app.stdin.write("\r");
+    await until(() => saved !== undefined);
+    expect(saved).toBe("codex/gpt-6-sol,claude-code");
+    app.unmount();
   });
 });

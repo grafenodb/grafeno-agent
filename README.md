@@ -148,6 +148,7 @@ agent asks again when it starts.
 | `AGENT_ROUTING`             | `balanced`              | `economy`, `balanced` or `quality`: how eagerly runs spend the plans                                 |
 | `AGENT_LOCAL_ROUTING`       | `light`                 | `light`, `first` or `last`: what goes to your local models (see below)                               |
 | `AGENT_LEADER`              | none                    | `provider/model` that leads orchestrated runs (set by `/leader`)                                     |
+| `AGENT_TEAM`                | none                    | Who takes the runs' tasks: `provider/model,provider` (set by `/team`); none: the providers chosen    |
 | `AGENT_LEADER_AUDIT`        | `risk`                  | `risk` (low-risk tasks are decided by their checks) or `all`                                         |
 | `AGENT_TUI_LAYOUT`          | none                    | The panels: `right=off`, `left=off`, `rightWidth=44`, `leftWidth=26` (set by Ctrl+B and the palette) |
 | `AGENT_CHECK_REPAIR`        | on                      | `false`: a wrong check is never judged or corrected by the plan's author                             |
@@ -781,11 +782,34 @@ starts. The leader:
 
 The plan says who leads (`Leader: claude-code/opus · planned it, gave out
 the tasks, and audits each one`), and the run's **Result** says what it
-approved, what it sent back and how many suggestions it left. A leader
-whose provider is not one of the run's is said in the plan, and the run
-goes on without one. `AGENT_LEADER` keeps the choice (`provider/model`, or
-a provider alone for its own choice of model); `grafeno-agent orchestrate
---leader provider/model` sets it for one run.
+approved, what it sent back and how many suggestions it left. The leader
+may be of a provider outside the team (below): it leads, and takes no
+task. A leader whose provider is switched off or unknown is said in the
+plan, and the run goes on without one. `AGENT_LEADER` keeps the choice
+(`provider/model`, or a provider alone for its own choice of model);
+`grafeno-agent run --leader provider/model` sets it for one run.
+
+### The team
+
+Apart from the leader, a run's **team** is who takes its tasks: providers,
+each with any of its models or only some. For example, Claude Code Opus
+leading and only Codex's `gpt-6-sol` working, or a local Qwen in LM
+Studio doing every task:
+
+```
+grafeno-agent run "..." --leader claude-code/opus --team codex/gpt-6-sol
+grafeno-agent run "..." --leader claude-code/opus --team lmstudio/qwen/qwen4-35b-a3b
+grafeno-agent run "..." --team codex,lmstudio/qwen/qwen4-35b-a3b
+```
+
+An entry is a provider and, after its first `/`, one of its models (a
+model id may hold `/` and `:`); a provider alone may use any of its
+models. The router still picks among the team's models by each task, and
+never swaps them for others. How many tasks there are is the leader's
+plan; `--workers` is only how many work at once. `/team` in the terminal
+and **Leader and team** in the web's New run choose it, and keep it in
+`AGENT_TEAM`; without one, the providers chosen (or Auto's) take the
+tasks.
 
 ### Sub-agents
 

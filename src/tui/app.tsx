@@ -140,6 +140,7 @@ import {
 } from "./sidebar.js";
 import { Spinner } from "./spinner.js";
 import { theme } from "./theme.js";
+import { TeamPanel } from "./team.js";
 
 export type { AppServices } from "../app/services.js";
 
@@ -239,6 +240,7 @@ type Mode =
   | "chat"
   | "models"
   | "leader"
+  | "team"
   | "effort"
   | "mode"
   | "palette"
@@ -1369,13 +1371,10 @@ function AppBody({
           break;
         }
         case "leader": {
-          // A model of one of the providers in Auto: the runs' sub-agents come from them.
-          const members = services.providers.filter((p) => autoIds.includes(p.id));
+          // A model of any provider switched on: it may lead a team of other providers.
+          const members = services.providers.filter((p) => providerEnabled(p.id));
           if (members.length === 0) {
-            notice(
-              "Auto includes no provider yet: mark them in /connect (space), then choose a leader among their models.",
-              "warning",
-            );
+            notice("No provider is switched on: /connect turns one on.", "warning");
             break;
           }
           setBusy("Asking for the models");
@@ -1416,6 +1415,9 @@ function AppBody({
           setMode("leader");
           break;
         }
+        case "team":
+          setMode("team");
+          break;
         case "effort":
           setMode("effort");
           break;
@@ -2497,6 +2499,7 @@ function AppBody({
       effort: session?.effort ?? "default",
       auto_providers: autoIds,
       leader: process.env.AGENT_LEADER?.trim() ?? "",
+      team: process.env.AGENT_TEAM?.trim() ?? "",
       providers: services.providers.map((p) => ({
         id: p.id,
         state:
@@ -2555,6 +2558,11 @@ function AppBody({
           return text === ""
             ? "No leader: the router chooses who plans each run."
             : `Leader: ${text}.`;
+        case "team":
+          services.saveChoice({ team: text });
+          process.env.AGENT_TEAM = text;
+          setTick((t) => t + 1);
+          return text === "" ? "No team: runs use the providers chosen." : `Team of runs: ${text}.`;
       }
     },
   };
@@ -2759,6 +2767,25 @@ function AppBody({
                     item.id === ""
                       ? "No leader: the router chooses who plans each run."
                       : `Leader: ${item.label}. It plans each run, gives the tasks to the sub-agents and audits every one: it approves it, or sends it back with what to fix.`,
+                    "success",
+                  );
+                }}
+              />
+            )}
+            {mode === "team" && (
+              <TeamPanel
+                providers={services.providers.filter((p) => providerEnabled(p.id))}
+                setting={process.env.AGENT_TEAM?.trim() ?? ""}
+                onDone={(setting) => {
+                  setMode("chat");
+                  if (setting === undefined) return;
+                  services.saveChoice({ team: setting });
+                  process.env.AGENT_TEAM = setting;
+                  setTick((t) => t + 1);
+                  notice(
+                    setting === ""
+                      ? "No team: runs use the providers chosen in /connect (or Auto's)."
+                      : `Team of runs: ${setting}. The leader plans how many tasks; these take them.`,
                     "success",
                   );
                 }}

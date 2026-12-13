@@ -2,6 +2,65 @@
 
 ## Unreleased
 
+- **Projects with several folders, or none.** A project may be made with
+  only a name (it gets a folder of its own) or with several folders,
+  typed or chosen in a folder picker; the agent's tools work in all of
+  them (the others by their whole path), with the same rules on secrets
+  and links. Removing the open project moves the page outside projects,
+  and its conversations may go with it.
+- **Memory carries from one conversation to the next, whoever answers.**
+  A new conversation after work saves a checkpoint by code with how the
+  last one ended, and the next starts from the resume built again: a
+  second agent in the same project knows where the work stands. The
+  agent uses memory without announcing it.
+- The web on phones: the sidebar is a drawer; provider cards are one size
+  with their switches aligned; Runs and the palace use the whole width.
+- **The web's memories, drawn.** Memory lists the projects' memories and
+  the one the conversations outside projects share; opening one draws it
+  as Grafeno Studio does: memories as points by kind, facts as lines,
+  group facts (hyperedges) as diamonds joined to their members, in Grafeno
+  Studio's hexagonal cells. The GPU draws it (WebGL2) and the layout
+  (ForceAtlas2) runs in a worker, so
+  thousands of memories do not hang the page. A memory chosen shows its
+  facts, its group facts and its engrams, which light up in the drawing.
+  The palace, search and health stay there for the conversation's own
+  memory (`GET /api/memory/graph`, `GET /api/memory/engrams`, read only).
+- **Conversations outside projects.** A conversation started without a
+  project lives in the agent's own folder and shares one memory with the
+  others outside projects; the sidebar lists them one after another, and
+  each project opens to its own.
+- **The agent of a conversation, changed in it.** The composer's agent
+  picker hands the conversation to another agent, which reads it first;
+  the default agent does not change.
+- **Replies as they are written.** Claude Code's answers stream as it
+  writes them; an agent that sends whole messages shows them a little at
+  a time.
+- **A home page.** The logo opens the agent's home: its agents and their
+  state, the latest conversations and runs, and the memories.
+- **Providers do not keep the page waiting.** They are listed at once and
+  checked each on its own; one that cannot answer says why: not
+  installed, signed out, no subscription, out of quota, or no answer.
+- **A run's team, apart from its leader.** `--team`, `AGENT_TEAM`, `/team`
+  and the web's **Leader and team** choose which providers take the
+  tasks and, for each, any of its models or only some (for example Opus
+  leading and only Codex's `gpt-6-sol`, or a local Qwen, working). The
+  leader may now be of a provider outside the team: it plans, decides and
+  audits, and takes no task.
+- **The web's Orchestrator mode.** The composer sends to the chat or to
+  the orchestrator: a message to the orchestrator is planned with the
+  saved leader and team, and nothing runs until the plan is approved.
+- The web gains what the terminal had: a run's limits and light mode,
+  Checkpoint and Fresh in the side panel, and the memory's upkeep report.
+- **The web interface's Grafeno look, projects and Auto.** One dark theme
+  with Grafeno's mark; projects in the sidebar (open, add, take off the
+  list, a conversation in one); a provider chosen for each new
+  conversation and kept with it; a Git section in the panel; providers
+  searched, Auto switched on and off, and the providers and models Auto
+  may use chosen from the page.
+- A settings value can no longer hold a line break: a model name chosen
+  for Auto could otherwise have set any other setting. The web API also
+  takes only known provider ids and plain model ids, and creates a
+  project only in a folder on this computer.
 - **The web interface's new layout.** A sidebar with the views and the
   project's conversations (taken up with a click, searched by title); the
   conversation in a centered column, with replies shown as Markdown and a

@@ -242,7 +242,7 @@ export class MemorySession {
    * conversation was renewed. Nothing is saved when nothing changed since the
    * latest checkpoint. Returns whether one was saved.
    */
-  async carryCheckpoint(reason: string): Promise<boolean> {
+  async carryCheckpoint(reason: string, note?: string): Promise<boolean> {
     const { vault, agent } = this.options;
     const answer = await vault.call("resume", {
       about: this.projectId,
@@ -254,13 +254,22 @@ export class MemorySession {
     const gitRef = await this.options.gitRef?.().catch(() => undefined);
     const known = new Set(latest?.memoryRefs ?? []);
     const fresh = this.#stored.filter((id) => !known.has(id));
-    if (fresh.length === 0 && (gitRef === undefined || gitRef === latest?.gitRef)) return false;
+    // With a note (how a conversation ended), it is saved even when nothing else changed.
+    if (
+      note === undefined &&
+      fresh.length === 0 &&
+      (gitRef === undefined || gitRef === latest?.gitRef)
+    )
+      return false;
 
     const ref = gitRef ?? latest?.gitRef;
-    const summary = (latest?.summary ?? "").replace(/\n?Conversation renewed: .*$/s, "").trim();
+    const summary = (latest?.summary ?? "")
+      .replace(/\n?Last conversation: .*$/s, "")
+      .replace(/\n?Conversation renewed: .*$/s, "")
+      .trim();
     const packed = packCheckpoint({
       task: latest?.task.id || this.task,
-      summary: `${summary === "" ? "No summary was saved." : summary}\nConversation renewed: ${reason}.`,
+      summary: `${summary === "" ? "No summary was saved." : summary}${note === undefined ? "" : `\nLast conversation: ${note}`}\nConversation renewed: ${reason}.`,
       ...(latest?.task.goal ? { goal: latest.task.goal } : {}),
       status: latest?.task.status ?? "in_progress",
       ...(latest?.task.nextAction ? { next_action: latest.task.nextAction } : {}),
@@ -327,7 +336,8 @@ ${this.#agentsPolicy()}
 - When something stopped being true (a decision taken again, a fact that changed), do not leave both: call revise with the old memory's id, the new text and the reason. It stores the new version, relates it with supersedes and marks the old one obsolete, in one call. A fact (a relation) that ended is closed with forget, mode "invalidate"; memories themselves are never deleted.
 - Say how memories turned out: feedback "useful" when one helped, "wrong" when it misled, "verified" when you checked it against a source.
 - When unsure what is known, use palace_reflect: keep verified facts, claims and inferences apart, and say plainly what is not known.
-- When the session ends you will be asked to save a checkpoint: the present state of the work, not a story of the session.
+- When the session ends you will be asked to save a checkpoint: the present state of the work, not a story of the session. Save one too when you finish a piece of work (a change made and checked), so the next session, yours or another agent's, goes on from there.
+- Use memory quietly: do not announce that you will look in memory or in Grafeno, or that you saved something; use the tools and talk about the work. Mention memory only when it matters to the person (something known from before, or out of date).
 
 ## What memory held when this session started
 

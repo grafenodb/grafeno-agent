@@ -26,6 +26,10 @@ export const COMMANDS: readonly Command[] = [
     name: "leader",
     description: "Choose the leader of orchestrated runs: it plans, assigns and audits the tasks",
   },
+  {
+    name: "team",
+    description: "Choose the workers of orchestrated runs: providers, and the models each may use",
+  },
   { name: "effort", description: "Choose how hard the model thinks" },
   {
     name: "connect",

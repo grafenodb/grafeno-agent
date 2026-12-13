@@ -77,6 +77,8 @@ class ClaudeCodeConversation implements Conversation {
   #calls = 0;
   /** The exact model last told to the agent. */
   #reported: string | undefined;
+  /** Text streamed (as deltas) since the last whole message. */
+  #streamed = "";
   /** The most context the model takes, once Claude Code said. */
   #window: number | undefined;
   /** The tokens of the latest request. */
@@ -111,6 +113,8 @@ class ClaudeCodeConversation implements Conversation {
       "--print",
       "--input-format=stream-json",
       "--output-format=stream-json",
+      // The answer's text as it is written (stream_event deltas), not only whole messages.
+      "--include-partial-messages",
       "--verbose",
       "--tools=",
       `--mcp-config=${mcpConfig}`,
@@ -271,6 +275,15 @@ class ClaudeCodeConversation implements Conversation {
     if (!turn) return;
 
     switch (event.type) {
+      case "stream_event": {
+        const delta = event.event?.type === "content_block_delta" ? event.event.delta : undefined;
+        if (delta?.type === "text_delta" && typeof delta.text === "string" && delta.text !== "") {
+          this.#streamed += delta.text;
+          turn.text += delta.text;
+          turn.channel.push({ type: "text", text: delta.text });
+        }
+        break;
+      }
       case "assistant": {
         const model = event.message?.model;
         if (model !== undefined && model !== "<synthetic>" && model !== this.#reported) {
@@ -293,8 +306,12 @@ class ClaudeCodeConversation implements Conversation {
           }
         }
         const blocks = event.message?.content ?? [];
+        // Text already streamed (as deltas) is not said twice; a CLI that sent none says it now.
+        const streamed = this.#streamed !== "";
+        this.#streamed = "";
         for (const block of blocks) {
           if (block.type === "text" && typeof block.text === "string" && block.text !== "") {
+            if (streamed) continue;
             turn.text += block.text;
             turn.channel.push({ type: "text", text: block.text });
           }
@@ -385,6 +402,8 @@ interface StreamEvent {
     cache_read_input_tokens?: number;
     cache_creation_input_tokens?: number;
   };
+  /** With --include-partial-messages: the API's own stream events. */
+  event?: { type?: string; delta?: { type?: string; text?: string } };
   message?: {
     model?: string;
     usage?: StreamEvent["usage"];

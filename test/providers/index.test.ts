@@ -6,6 +6,8 @@ import {
   autoMembers,
   chosenProviders,
   providerForKinds,
+  readTeam,
+  teamSetting,
   isAuto,
   providerIds,
 } from "../../src/providers/index.js";
@@ -63,5 +65,27 @@ describe("choosing providers", () => {
     });
     expect(() => providerForKinds("poems=codex", TASK_KINDS)).toThrow(/kind=provider/);
     expect(() => providerForKinds("tests=openai-api", TASK_KINDS)).toThrow(/kind=provider/);
+  });
+});
+
+describe("readTeam", () => {
+  it("reads providers and the models each may use; a model id may hold / and :", () => {
+    const team = readTeam("codex/gpt-6-sol, lmstudio/qwen/qwen4-35b-a3b,lmstudio/qwen2.5:7b,codex");
+    expect(team).toEqual({
+      providers: ["codex", "lmstudio"],
+      models: { codex: ["gpt-6-sol"], lmstudio: ["qwen/qwen4-35b-a3b", "qwen2.5:7b"] },
+    });
+    expect(teamSetting(team ?? { providers: [], models: {} })).toBe(
+      "codex/gpt-6-sol,lmstudio/qwen/qwen4-35b-a3b,lmstudio/qwen2.5:7b",
+    );
+    expect(readTeam("claude-code")).toEqual({ providers: ["claude-code"], models: {} });
+    expect(readTeam("")).toBeUndefined();
+    expect(readTeam(undefined)).toBeUndefined();
+  });
+
+  it("refuses an unknown provider, or a model id with spaces or separators", () => {
+    expect(() => readTeam("nobody/x")).toThrow(/unknown provider/);
+    expect(() => readTeam("codex/gpt 6")).toThrow(/model id/);
+    expect(() => readTeam("codex/a;b")).toThrow(/model id/);
   });
 });

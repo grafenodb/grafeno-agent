@@ -274,6 +274,56 @@ export function chosenProviders(env: Record<string, string | undefined> = proces
     .map((id) => (KNOWN_PROVIDERS[id] as () => Provider)());
 }
 
+/** A run's team: the providers that take its tasks and, for some, the only models they may use. */
+export interface Team {
+  /** The worker providers, in the order given. */
+  readonly providers: readonly string[];
+  /** For a provider named with models, those models; one named alone keeps its own choice. */
+  readonly models: Readonly<Record<string, readonly string[]>>;
+}
+
+/**
+ * A run's team from a setting such as
+ * `codex/gpt-6-sol,lmstudio/qwen/qwen4-35b-a3b,claude-code`: each entry is a
+ * provider and, after its first `/`, one of its models (model ids may hold
+ * `/` and `:`). A provider named alone may use any of its models; naming it
+ * alone and with a model keeps the models. Throws on an unknown provider or
+ * a model id with spaces or separators.
+ */
+export function readTeam(setting: string | undefined): Team | undefined {
+  const entries = (setting ?? "")
+    .split(",")
+    .map((e) => e.trim())
+    .filter(Boolean);
+  if (entries.length === 0) return undefined;
+  const providers: string[] = [];
+  const models: Record<string, string[]> = {};
+  for (const entry of entries) {
+    const at = entry.indexOf("/");
+    const id = canonicalProvider((at < 0 ? entry : entry.slice(0, at)).trim());
+    const model = at < 0 ? "" : entry.slice(at + 1).trim();
+    if (!(id in KNOWN_PROVIDERS)) throw new Error(`The team names an unknown provider: ${id}`);
+    if (model !== "" && !/^[\w.:/@+-]{1,200}$/.test(model))
+      throw new Error(`The team names a model id that is not one: ${model}`);
+    if (!providers.includes(id)) providers.push(id);
+    if (model !== "") {
+      const list = (models[id] ??= []);
+      if (!list.includes(model)) list.push(model);
+    }
+  }
+  return { providers, models };
+}
+
+/** The setting for a team: what `readTeam` reads back. */
+export function teamSetting(team: Team): string {
+  return team.providers
+    .flatMap((id) => {
+      const list = team.models[id] ?? [];
+      return list.length === 0 ? [id] : list.map((m) => `${id}/${m}`);
+    })
+    .join(",");
+}
+
 /**
  * A provider for some task kinds, from a setting such as
  * "tests=codex,docs=codex": those tasks go there when it is ready.

@@ -7,6 +7,8 @@ import {
   PROVIDER_SECRET_ENV,
   providerForKinds,
   providerIds,
+  readTeam,
+  teamSetting,
 } from "./providers/index.js";
 import type { Provider } from "./providers/types.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -118,7 +120,12 @@ Commands:
           disagreement left over goes to a person. --leader provider/model (default
           AGENT_LEADER): that model leads the run: it plans it, gives each task to a
           provider and model, and audits every task (approves it, or sends it back with
-          what to fix, and leaves suggestions for the tasks after it). --permissions ask|auto|skip: how
+          what to fix, and leaves suggestions for the tasks after it); it may be of a
+          provider outside the team. --team codex/gpt-6-sol,lmstudio/qwen/qwen4-35b-a3b
+          (default AGENT_TEAM): the providers and models that take the tasks, apart
+          from the leader; a provider named alone uses any of its models. How many
+          tasks there are is the leader's plan; --workers is how many work at once.
+          --permissions ask|auto|skip: how
           the workers' calls that would ask are decided (default AGENT_PERMISSIONS, ask).
           --unattended: nobody watches: the plan runs without asking, permissions are
           skipped, the run goes on in extended mode (replans, retries, merges when its
@@ -371,6 +378,7 @@ function runSettings(argv: readonly string[]): OrchestrateSettings {
     ...(Object.keys(limits).length > 0 ? { limits } : {}),
     ...(argv.includes("--review") ? { review: true } : {}),
     ...(flag(argv, "--leader") === undefined ? {} : { leader: flag(argv, "--leader") ?? "" }),
+    ...(flag(argv, "--team") === undefined ? {} : { team: checkedTeam(flag(argv, "--team")) }),
     ...(mode === undefined ? {} : { mode: mode as Autonomy }),
     workers: Number.isFinite(workers) && workers >= 1 ? Math.floor(workers) : 3,
     light: argv.includes("--light"),
@@ -386,6 +394,13 @@ function runSettings(argv: readonly string[]): OrchestrateSettings {
           ...(isAuto(flag(argv, "--providers")) ? { auto: true } : {}),
         }),
   };
+}
+
+/** A team from the command line, read now so a wrong one is said before planning. */
+function checkedTeam(value: string | undefined): string {
+  const team = readTeam(value);
+  if (!team) throw new Error("--team takes provider/model entries, comma-separated");
+  return teamSetting(team);
 }
 
 /** Asks a yes/no question on the terminal; no when there is no terminal. */
@@ -771,6 +786,7 @@ function settingsArgs(argv: readonly string[]): string[] {
     "--max-work",
     "--max-retries",
     "--leader",
+    "--team",
   ];
   for (const [i, arg] of argv.entries()) {
     if (valued.includes(arg) && argv[i + 1] !== undefined) out.push(arg, argv[i + 1] ?? "");

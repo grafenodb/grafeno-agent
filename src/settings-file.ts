@@ -57,6 +57,14 @@ export function updateSettings(
   values: Readonly<Record<string, string>>,
   path = settingsPath(),
 ): void {
+  // One setting per line: a name or value that could start another line, or
+  // hide one, is refused, so no value can set a different setting.
+  for (const [name, value] of Object.entries(values)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`Not a setting's name: ${name}`);
+    if (/[\r\n\0\u2028\u2029]/.test(value)) {
+      throw new Error(`The value of ${name} cannot hold a line break.`);
+    }
+  }
   const text = existsSync(path) ? readFileSync(path, "utf8") : settingsTemplate();
   const pending = new Map(Object.entries(values));
   const lines = text.split(/\r?\n/).map((line) => {

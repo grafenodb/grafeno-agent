@@ -1,5 +1,5 @@
 import { readAssignee } from "../orchestrator/plan.js";
-import { canonicalProvider } from "../providers/profiles.js";
+import { canonicalProvider, providerEnabled } from "../providers/profiles.js";
 import { deliveryMode } from "../orchestrator/orchestrator.js";
 import { routingMode } from "../orchestrator/router.js";
 import { loadConfig } from "../config.js";
@@ -12,7 +12,14 @@ import { TASK_KINDS, type TaskKind } from "../orchestrator/plan.js";
 import type { Planned } from "../orchestrator/planner.js";
 import type { Autonomy } from "../orchestrator/policy.js";
 import type { Route } from "../orchestrator/router.js";
-import { affinityFor, autoMode, autoModels, chosenProviders } from "../providers/index.js";
+import {
+  affinityFor,
+  autoMode,
+  autoModels,
+  chosenProviders,
+  KNOWN_PROVIDERS,
+  readTeam,
+} from "../providers/index.js";
 import type { Provider } from "../providers/types.js";
 import { checkGrafeno } from "../startup.js";
 import { embedderFor, prepareGrafeno } from "./services.js";
@@ -38,6 +45,12 @@ export interface OrchestrateSettings {
   readonly review?: boolean;
   /** The run's leader (`provider/model`); default: AGENT_LEADER. */
   readonly leader?: string;
+  /**
+   * The run's team, apart from its leader (`provider/model,provider`): the
+   * providers and models that take the tasks; default: AGENT_TEAM, else the
+   * providers chosen (AGENT_PROVIDERS, or Auto's).
+   */
+  readonly team?: string;
   readonly cwd?: string;
 }
 
@@ -56,13 +69,18 @@ export async function createOrchestrator(
   const project = detectProject(cwd, config.project);
   const embedder = await embedderFor(config.embedder, () => undefined);
   const light = settings.light === true;
+  const workers = teamOptions(settings) ?? providerOptions(settings);
   return new Orchestrator({
-    ...providerOptions(settings),
+    ...workers,
     ...(settings.providerFor ? { providerFor: settings.providerFor } : {}),
     router: routerMode(process.env.AGENT_ROUTER),
     ...(settings.limits ? { limits: settings.limits } : {}),
     ...(settings.review ? { review: true } : {}),
-    ...leaderOption(settings.leader ?? process.env.AGENT_LEADER),
+    // A leader may come from outside the workers: it leads, and takes no task.
+    ...leaderOption(
+      settings.leader ?? process.env.AGENT_LEADER,
+      workers.providers ?? [workers.provider],
+    ),
     ...(process.env.AGENT_LEADER_AUDIT?.trim().toLowerCase() === "all"
       ? { leaderAudit: "all" as const }
       : {}),
@@ -123,21 +141,60 @@ function providerOptions(settings: OrchestrateSettings): {
   return providers.length > 1 ? { provider: first, providers } : { provider: first };
 }
 
-/** A plan, as lines for a person: each task, what it waits for, and the model it will get. */
-/** The run's leader from a setting such as `codex/gpt-6-astra` or `claude-code` (its own model). */
-export function leaderOption(setting: string | undefined): {
-  leader?: { provider: string; model?: string };
-} {
-  const assignee = readAssignee(setting ?? "");
-  if (!assignee) return {};
+/**
+ * The run's team (its own setting, else AGENT_TEAM), as the orchestrator's
+ * providers and the only models each may use; undefined without one, so
+ * the providers chosen as before take the tasks. Explicit `providers` (the
+ * command line's `--providers`) win over AGENT_TEAM, never over `team`.
+ */
+function teamOptions(settings: OrchestrateSettings):
+  | {
+      provider: Provider;
+      providers?: readonly Provider[];
+      workerModels: Readonly<Record<string, readonly string[]>>;
+    }
+  | undefined {
+  const setting =
+    settings.team ?? (settings.providers || settings.provider ? undefined : process.env.AGENT_TEAM);
+  const team = readTeam(setting);
+  if (!team) return undefined;
+  const providers = team.providers.map((id) => (KNOWN_PROVIDERS[id] as () => Provider)());
+  const first = providers[0];
+  if (!first) return undefined;
   return {
-    leader: {
-      provider: canonicalProvider(assignee.provider),
-      ...(assignee.model ? { model: assignee.model } : {}),
-    },
+    provider: first,
+    ...(providers.length > 1 ? { providers } : {}),
+    workerModels: team.models,
   };
 }
 
+/**
+ * The run's leader from a setting such as `codex/gpt-6-astra` or
+ * `claude-code` (its own model). With a team that does not include its
+ * provider, the leader's provider comes along apart: it leads and takes no task.
+ */
+export function leaderOption(
+  setting: string | undefined,
+  team?: readonly Provider[],
+): {
+  leader?: { provider: string; model?: string };
+  leaderProvider?: Provider;
+} {
+  const assignee = readAssignee(setting ?? "");
+  if (!assignee) return {};
+  const provider = canonicalProvider(assignee.provider);
+  const outside =
+    team !== undefined &&
+    !team.some((p) => p.id === provider) &&
+    provider in KNOWN_PROVIDERS &&
+    providerEnabled(provider, process.env);
+  return {
+    leader: { provider, ...(assignee.model ? { model: assignee.model } : {}) },
+    ...(outside ? { leaderProvider: (KNOWN_PROVIDERS[provider] as () => Provider)() } : {}),
+  };
+}
+
+/** A plan, as lines for a person: each task, what it waits for, and the model it will get. */
 export function describePlan(
   planned: Planned & {
     routes: Map<string, Route>;
@@ -155,7 +212,7 @@ export function describePlan(
         : []),
     ...(planned.leaderMissing
       ? [
-          `The leader chosen (${planned.leaderMissing}) is not one of this run's providers: the router chose the planner, and no task is audited by a leader.`,
+          `The leader chosen (${planned.leaderMissing}) is switched off or unknown: the router chose the planner, and no task is audited by a leader.`,
         ]
       : []),
     "",

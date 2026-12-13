@@ -46,21 +46,43 @@ export function forbiddenReason(relativePath: string): string | undefined {
  */
 export class Workspace {
   readonly root: string;
+  /** The project's other folders: named by their absolute path, with the same rules. */
+  readonly folders: readonly string[];
 
-  constructor(root: string) {
+  constructor(root: string, folders: readonly string[] = []) {
     this.root = resolve(root);
+    this.folders = folders.map((f) => resolve(f)).filter((f) => f !== this.root);
+  }
+
+  /** Where a path is: the main folder (relative to it) or another, by its absolute path. */
+  #place(absolute: string): { root: string; inside: string } | undefined {
+    for (const root of [this.root, ...this.folders]) {
+      const inside = relative(root, absolute);
+      if (!inside.startsWith("..") && !isAbsolute(inside)) return { root, inside };
+    }
+    return undefined;
   }
 
   /** The path inside the workspace, or why it is refused (by its words alone). */
   check(path: string): { absolute: string; relative: string } | { refused: string } {
     const absolute = resolve(this.root, path);
-    const inside = relative(this.root, absolute);
-    if (inside.startsWith("..") || isAbsolute(inside)) {
-      return { refused: `${path} is outside the project folder` };
+    const place = this.#place(absolute);
+    if (!place) {
+      return { refused: `${path} is outside the project's folders` };
     }
-    const reason = forbiddenReason(inside);
+    const reason = forbiddenReason(place.inside);
     if (reason) return { refused: reason };
+    if (place.root !== this.root) {
+      // In another folder: named by its whole path, so it never reads as the main folder's.
+      return { absolute, relative: absolute.split(sep).join("/") };
+    }
+    const inside = place.inside;
     return { absolute, relative: inside === "" ? "." : inside.split(sep).join("/") };
+  }
+
+  /** The absolute path of a path as `check` gives it. */
+  absolute(path: string): string {
+    return resolve(this.root, path);
   }
 
   /**
@@ -70,7 +92,8 @@ export class Workspace {
   async resolve(path: string): Promise<{ absolute: string; relative: string }> {
     const checked = this.check(path);
     if ("refused" in checked) throw new Error(`Not allowed: ${checked.refused}`);
-    const root = await realpath(this.root);
+    const place = this.#place(checked.absolute);
+    const root = await realpath(place?.root ?? this.root);
     let existing = checked.absolute;
     for (;;) {
       try {
@@ -84,7 +107,7 @@ export class Workspace {
     }
     const real = relative(root, existing);
     if (real.startsWith("..") || isAbsolute(real)) {
-      throw new Error(`Not allowed: ${path} leads outside the project folder`);
+      throw new Error(`Not allowed: ${path} leads outside the project's folders`);
     }
     return checked;
   }

@@ -65,6 +65,8 @@ export interface AgentSessionOptions {
   readonly store?: SessionStore;
   /** The folder the agent runs in. Default: the current one. */
   readonly cwd?: string;
+  /** The project's other folders, which its tools may also work in. */
+  readonly folders?: readonly string[];
   /** Where the reasoning comes from. Default: Claude through Claude Code. */
   readonly provider?: Provider;
   /** Makes the model for a choice; for tests. Default: the provider's. */
@@ -230,7 +232,7 @@ export class AgentSession {
       ...(claudeModel === undefined ? {} : { model: claudeModel }),
       ...(claudeEffort === undefined ? {} : { effort: claudeEffort }),
     };
-    this.#record = store.create(memory.project.name, this.model);
+    this.#record = store.create(memory.project.name, this.model, this.provider.id);
   }
 
   static async start(options: AgentSessionOptions): Promise<AgentSession> {
@@ -247,7 +249,10 @@ export class AgentSession {
       ...(project.path ? { gitRef: () => gitRef(project.path ?? ".") } : {}),
       ...(config.memoryLimits ? { limits: config.memoryLimits } : {}),
     });
-    const workspace = new Workspace(project.path ?? options.cwd ?? process.cwd());
+    const workspace = new Workspace(
+      project.path ?? options.cwd ?? process.cwd(),
+      options.folders ?? [],
+    );
     const store = options.store ?? new SessionStore(undefined, [config.agentKey]);
     return new AgentSession(options, memory, vault, workspace, await memory.tools(), store);
   }
@@ -447,7 +452,11 @@ export class AgentSession {
    * ("Auto"), since another provider's models mean nothing to it.
    */
   async setProvider(provider: Provider): Promise<void> {
-    if (provider.id === this.provider.id) return;
+    if (provider.id === this.provider.id) {
+      this.#record.provider = provider.id;
+      this.store.save(this.#record);
+      return;
+    }
     await this.#dropAgent();
     this.#provider = provider;
     this.#choice = {};
@@ -455,6 +464,8 @@ export class AgentSession {
     this.#context = undefined;
     this.#carry = previousConversation(this.#record.entries) || undefined;
     this.#record.model = this.model;
+    this.#record.provider = provider.id;
+    this.store.save(this.#record);
   }
 
   /** Changes the model; the conversation goes on with the new one. */
@@ -467,6 +478,7 @@ export class AgentSession {
     });
     this.#modelId = undefined;
     this.#record.model = this.model;
+    this.store.save(this.#record);
   }
 
   /** Changes how hard the model thinks; `default` is the provider's own. */
@@ -484,9 +496,28 @@ export class AgentSession {
   }
 
   /** Starts a new conversation; the current one stays kept. */
+  /**
+   * Starts a new conversation. When the one left had work in it, a
+   * checkpoint saved by code carries how it ended, and the resume is built
+   * again: the next conversation, with this agent or another, goes on from
+   * where the work stands rather than from the start.
+   */
   async newConversation(): Promise<void> {
+    const left = this.#record;
+    const replies = left.entries.filter((e) => e.kind === "assistant");
+    if (replies.length > 0) {
+      const asked = left.entries.filter((e) => e.kind === "user").at(-1)?.text ?? "";
+      const said = replies.at(-1)?.text ?? "";
+      const short = (text: string, n: number) => {
+        const flat = text.replace(/\s+/g, " ").trim();
+        return flat.length > n ? `${flat.slice(0, n - 1)}…` : flat;
+      };
+      const note = `"${short(left.title || asked, 80)}" with ${this.provider.name}; last asked: ${short(asked, 200)}; it ended with: ${short(said, 400)}`;
+      await this.memory.carryCheckpoint("a new conversation began", note).catch(() => false);
+      await this.memory.refreshResume().catch(() => undefined);
+    }
     await this.#dropAgent();
-    this.#record = this.store.create(this.memory.project.name, this.model);
+    this.#record = this.store.create(this.memory.project.name, this.model, this.provider.id);
     this.#carry = undefined;
   }
 

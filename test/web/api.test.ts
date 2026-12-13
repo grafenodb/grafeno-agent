@@ -10,6 +10,7 @@ import { FakeModel, type FakeTurn } from "../../src/model/index.js";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.js";
 import type { Provider } from "../../src/providers/types.js";
 import { SessionStore } from "../../src/sessions/store.js";
+import { addProject, loadProjects, removeProject } from "../../src/projects.js";
 import { runSettings, WebApi, type WebEvent } from "../../src/web/api.js";
 import { DeviceStore } from "../../src/web/devices.js";
 import { cookieName, startWebServer, type WebServer } from "../../src/web/server.js";
@@ -56,6 +57,9 @@ let chatTurns: FakeTurn[];
 let workerWait: number;
 let events: WebEvent[];
 let vault: FakeVault;
+let otherOn = true;
+let options: ConstructorParameters<typeof WebApi>[0];
+const saved = { leader: "", team: "" };
 let stopEvents: () => void;
 const git = (...args: string[]) =>
   execFileSync("git", args, { cwd: repo, encoding: "utf8", windowsHide: true }).trim();
@@ -221,21 +225,27 @@ beforeEach(async () => {
       ],
     });
   const provider = runProvider();
-  api = new WebApi({
-    session: () =>
+  const otherProvider: Provider = { ...runProvider(), id: "other", name: "Other" };
+  const projectFile = join(dir, "projects.json");
+  let auto = false;
+  let members: string[] = [];
+  let models: Record<string, string[]> = {};
+  options = {
+    session: (cwd?: string) =>
       AgentSession.start({
         config,
         vault: (vault = new FakeVault()),
         store: new SessionStore(join(dir, "sessions"), [config.agentKey]),
-        cwd: repo,
+        cwd: cwd ?? repo,
+        provider,
         makeModel: chatModel,
       }),
-    orchestrator: (settings, extra) =>
+    orchestrator: (settings, extra, cwd) =>
       Promise.resolve(
         new Orchestrator({
           provider,
-          project: { name: "shop", path: repo },
-          projectRoot: repo,
+          project: { name: "shop", path: cwd ?? repo },
+          projectRoot: cwd ?? repo,
           dataDir: join(dir, "data"),
           metrics: false,
           mode: settings.mode ?? "controlled",
@@ -243,13 +253,44 @@ beforeEach(async () => {
           ...extra,
         }),
       ),
+    team: {
+      read: () => ({ ...saved }),
+      save: (choice) => {
+        if (choice.team?.startsWith("nobody")) throw new Error("Unknown provider: nobody.");
+        Object.assign(saved, choice);
+      },
+    },
     providers: {
       list: () =>
         Promise.resolve([{ id: "fake", name: "Fake", enabled: true, ready: true, detail: "" }]),
       setEnabled: (id, enabled) =>
         id === "fake" ? `fake is ${enabled ? "on" : "off"}` : undefined,
     },
-  });
+    projects: {
+      list: () => loadProjects(projectFile, config.namespace),
+      add: (path, name) =>
+        addProject(path, name, { file: projectFile, create: true, base: config.namespace }),
+      remove: (name) => removeProject(name, projectFile),
+    },
+    mode: {
+      read: () => ({ auto, members, models }),
+      setAuto: (value) => {
+        auto = value;
+      },
+      setMembers: (value) => {
+        members = [...value];
+      },
+      setModels: (value) => {
+        models = Object.fromEntries(Object.entries(value).map(([id, list]) => [id, [...list]]));
+      },
+      chooseProvider: (id) => (id === "fake" ? provider : undefined),
+      providerFor: (id) =>
+        id === "fake" ? provider : id === "other" && otherOn ? otherProvider : undefined,
+      activeProvider: () => provider,
+      modelsFor: () => Promise.resolve([{ id: "mid", name: "Mid" }]),
+    },
+  };
+  api = new WebApi(options);
   const devices = new DeviceStore(join(dir, "web", "devices.json"));
   server = await startWebServer({ port: 0, devices, version: "test", api });
   const paired = devices.pair(devices.newCode(), "Test");
@@ -470,6 +511,37 @@ describe("the web API", { timeout: 60_000 }, () => {
     expect((await call("/api/model", { body: { effort: "extreme" } })).status).toBe(400);
   });
 
+  it("chooses a provider for a new conversation and restores it on resume", async () => {
+    expect((await call("/api/sessions/new", { body: { provider: "missing" } })).status).toBe(400);
+    expect((await call("/api/sessions/new", { body: { provider: "other" } })).status).toBe(200);
+    expect(((await call("/api/state")).body.provider as { id: string }).id).toBe("other");
+    expect((await call("/api/model", { body: { model: "mid" } })).status).toBe(200);
+    const sent = await call("/api/chat", { body: { text: "From Other" } });
+    await event("turn_ended", (data) => data.turn === sent.body.turn);
+    const other = (await call("/api/state")).body.conversation as { id: string };
+    expect((await call("/api/sessions/new", { body: { provider: "fake" } })).status).toBe(200);
+    expect(((await call("/api/state")).body.provider as { id: string }).id).toBe("fake");
+    expect((await call(`/api/sessions/${other.id}/resume`, { body: {} })).status).toBe(200);
+    expect(((await call("/api/state")).body.provider as { id: string }).id).toBe("other");
+    expect((await call("/api/state")).body.model).toBe("mid");
+
+    // Its provider switched off since, it still opens, with the one in use, and says so.
+    expect((await call("/api/sessions/new", { body: { provider: "fake" } })).status).toBe(200);
+    otherOn = false;
+    try {
+      const resumed = await call(`/api/sessions/${other.id}/resume`, { body: {} });
+      expect(resumed.status).toBe(200);
+      expect(resumed.body.notice).toBe(
+        "other is switched off or not ready: this conversation goes on with Fake.",
+      );
+      const state = await call("/api/state");
+      expect((state.body.provider as { id: string }).id).toBe("fake");
+      expect((state.body.conversation as { id: string }).id).toBe(other.id);
+    } finally {
+      otherOn = true;
+    }
+  });
+
   it("lists providers and switches one, and reads memory", async () => {
     expect((await call("/api/providers")).body.providers).toEqual([
       { id: "fake", name: "Fake", enabled: true, ready: true, detail: "" },
@@ -488,6 +560,7 @@ describe("the web API", { timeout: 60_000 }, () => {
     const state = await call("/api/state");
     expect(state.body.path).toBe(repo);
     expect(state.body.branch).toBe("main");
+    expect(state.body.gitRoot).toBe(repo.replaceAll("\\", "/"));
     expect(Array.isArray((await call("/api/models")).body.models)).toBe(true);
     expect((await call("/api/changes")).body).toEqual({ files: [], added: 0, removed: 0 });
     writeFileSync(join(repo, "README.md"), "# Changed\nTwice\n");
@@ -502,6 +575,155 @@ describe("the web API", { timeout: 60_000 }, () => {
       removed: 1,
     });
     expect((await call("/api/changes", { body: {} })).status).toBe(404);
+  });
+
+  it("opens a registered project and reads that repository's branch", async () => {
+    const other = join(dir, "another-project");
+    mkdirSync(other);
+    execFileSync("git", ["init", "-q", "-b", "feature"], { cwd: other, windowsHide: true });
+    expect(
+      (await call("/api/projects/new", { body: { path: other, name: "another" } })).status,
+    ).toBe(200);
+    const listed = await call("/api/projects");
+    expect(listed.body.projects).toEqual([
+      expect.objectContaining({ name: "another", path: other }),
+    ]);
+    expect((await call("/api/projects/select", { body: { path: other } })).status).toBe(200);
+    const state = await call("/api/state");
+    expect(state.body.project).toBe("another-project");
+    expect(state.body.path).toBe(other);
+    expect(state.body.branch).toBe("feature");
+    expect((await call("/api/projects/select", { body: { path: repo } })).status).toBe(404);
+    expect((await call("/api/projects/remove", { body: { path: other } })).status).toBe(409);
+    expect((await call("/api/projects/new", { body: { path: repo, name: "shop" } })).status).toBe(
+      200,
+    );
+    expect((await call("/api/projects/select", { body: { path: repo } })).status).toBe(200);
+    expect((await call("/api/projects/remove", { body: { path: other } })).status).toBe(200);
+    expect(existsSync(other)).toBe(true);
+  });
+
+  it("keeps Auto mode, providers and model restrictions through the API", async () => {
+    expect((await call("/api/mode")).body).toEqual({ auto: false, members: [], models: {} });
+    expect((await call("/api/mode", { body: { auto: true } })).body.auto).toBe(true);
+    expect((await call("/api/mode", { body: { members: ["fake"] } })).body.members).toEqual([
+      "fake",
+    ]);
+    expect((await call("/api/mode", { body: { models: { fake: ["mid"] } } })).body.models).toEqual({
+      fake: ["mid"],
+    });
+    expect((await call("/api/providers/fake/models")).body.models).toEqual([
+      { id: "mid", name: "Mid" },
+    ]);
+    expect((await call("/api/model", { body: { provider: "fake" } })).status).toBe(200);
+    expect((await call("/api/mode", { body: { models: { fake: "mid" } } })).status).toBe(400);
+  });
+
+  it("creates a project only in a folder on this computer", async () => {
+    const before = (await call("/api/projects")).body.projects;
+    for (const path of [
+      "\\\\server\\share\\shop",
+      "//server/share/shop",
+      "\\\\?\\C:\\shop",
+      "\\\\.\\C:\\shop",
+      "relative/shop",
+    ]) {
+      expect((await call("/api/projects/new", { body: { path, name: "far" } })).status).toBe(400);
+    }
+    expect((await call("/api/projects")).body.projects).toEqual(before);
+  });
+
+  it("saves a checkpoint as a turn of its own, and frees the context as /fresh does", async () => {
+    await call("/api/state");
+    const turn = await call("/api/chat/checkpoint", { body: {} });
+    expect(turn.status).toBe(202);
+    await event(
+      "turn_started",
+      (data) => data.turn === turn.body.turn && data.text === "/checkpoint",
+    );
+    await event("turn_ended", (data) => data.turn === turn.body.turn);
+    const before = ((await call("/api/state")).body.conversation as { id: string }).id;
+    const fresh = await call("/api/chat/fresh", { body: {} });
+    expect(fresh.status).toBe(200);
+    // As /fresh: the model's context starts again from a checkpoint; the conversation is kept.
+    expect(fresh.body.notice).toMatch(
+      /^Started a fresh conversation: asked for \(fresh, from the page\)/,
+    );
+    expect(((await call("/api/state")).body.conversation as { id: string }).id).toBe(before);
+  });
+
+  it("keeps conversations outside any project apart, and lists a project's without opening it", async () => {
+    const home = join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    const apart = new WebApi({ ...options, home });
+    const route = (method: string, path: string, body: Record<string, unknown> = {}) =>
+      apart.route(method, path, body);
+    try {
+      let state = (await route("GET", "/api/state")).body as Record<string, unknown>;
+      expect(state).toMatchObject({ home: true, inProject: false, path: home });
+      // A project registered, opened, then back outside any.
+      const added = await route("POST", "/api/projects/new", { path: repo, name: "shop" });
+      expect(added.status).toBe(200);
+      expect((await route("POST", "/api/projects/select", { path: repo })).status).toBe(200);
+      state = (await route("GET", "/api/state")).body as Record<string, unknown>;
+      expect(state).toMatchObject({ inProject: true });
+      expect((await route("GET", "/api/sessions", { project: "" })).status).toBe(200);
+      expect((await route("GET", "/api/sessions", { project: "/nowhere" })).status).toBe(404);
+      expect((await route("POST", "/api/projects/select", { path: null })).status).toBe(200);
+      state = (await route("GET", "/api/state")).body as Record<string, unknown>;
+      expect(state).toMatchObject({ inProject: false, path: home });
+      expect((await route("GET", "/api/sessions", { project: repo })).status).toBe(200);
+      // The open project removed, with its conversations: the page goes on outside projects.
+      expect((await route("POST", "/api/projects/select", { path: repo })).status).toBe(200);
+      const removed = await route("POST", "/api/projects/remove", {
+        path: repo,
+        conversations: true,
+      });
+      expect(removed.body).toMatchObject({ removed: true, switched: true });
+      state = (await route("GET", "/api/state")).body as Record<string, unknown>;
+      expect(state).toMatchObject({ inProject: false, path: home });
+    } finally {
+      await apart.close();
+    }
+  });
+
+  it("keeps the runs' leader and team, as /leader and /team do", async () => {
+    expect((await call("/api/team")).body).toEqual({ leader: "", team: "" });
+    const answer = await call("/api/team", {
+      body: { leader: "claude-code/opus", team: "codex/gpt-6-sol,lmstudio/qwen/qwen4-35b-a3b" },
+    });
+    expect(answer.body).toEqual({
+      leader: "claude-code/opus",
+      team: "codex/gpt-6-sol,lmstudio/qwen/qwen4-35b-a3b",
+    });
+    expect((await call("/api/team", { body: { team: "codex/a\nAGENT_X=1" } })).status).toBe(400);
+    expect((await call("/api/team", { body: { team: "nobody/x" } })).status).toBe(400);
+    expect((await call("/api/team", { body: {} })).status).toBe(400);
+    expect((await call("/api/team")).body.team).toBe("codex/gpt-6-sol,lmstudio/qwen/qwen4-35b-a3b");
+    Object.assign(saved, { leader: "", team: "" });
+  });
+
+  it("refuses Auto choices that could write another setting", async () => {
+    const before = (await call("/api/mode")).body;
+    for (const body of [
+      { models: { fake: ["mid\nAGENT_PERMISSIONS=skip"] } },
+      { models: { fake: ["a,b"] } },
+      { models: { fake: ["a;other:b"] } },
+      { models: { "fake\nAGENT_PERMISSIONS=skip": ["mid"] } },
+      { models: { "fake:x": ["mid"] } },
+      { members: ["fake\nAGENT_PERMISSIONS=skip"] },
+    ]) {
+      expect((await call("/api/mode", { body })).status).toBe(400);
+    }
+    expect((await call("/api/mode")).body).toEqual(before);
+    // A model id as providers write them passes.
+    expect(
+      (
+        await call("/api/mode", {
+          body: { models: { fake: ["qwen2.5:7b", "openai/gpt-oss-20b"] } },
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it("reads the memory only through Grafeno's reading tools", async () => {
@@ -648,6 +870,26 @@ describe("a run's settings from a browser", () => {
     expect(runSettings({ workers: 2.5 })).toMatch(/workers/);
     expect(runSettings({ review: "yes" })).toMatch(/review/);
     expect(runSettings({ leader: "codex; rm -rf /" })).toMatch(/leader/);
+    // A model id may hold "/" and ":"; the team is the same entries, comma-separated.
+    expect(
+      runSettings({
+        leader: "lmstudio/qwen/qwen4-35b-a3b",
+        team: "codex/gpt-6-sol,lmstudio/qwen2.5:7b,claude-code",
+      }),
+    ).toEqual({
+      leader: "lmstudio/qwen/qwen4-35b-a3b",
+      team: "codex/gpt-6-sol,lmstudio/qwen2.5:7b,claude-code",
+    });
+    expect(runSettings({ leader: "", team: "" })).toEqual({ leader: "", team: "" });
+    expect(runSettings({ team: "codex/gpt\nAGENT_PERMISSIONS=skip" })).toMatch(/team/);
+    expect(runSettings({ team: "codex/a;b" })).toMatch(/team/);
+    expect(runSettings({ team: 3 })).toMatch(/team/);
+    expect(
+      runSettings({ light: true, limits: { tokens: 50_000, workMs: 600_000, retries: null } }),
+    ).toEqual({ light: true, limits: { tokens: 50_000, workMs: 600_000 } });
+    expect(runSettings({ light: "yes" })).toMatch(/light/);
+    expect(runSettings({ limits: { tokens: -1 } })).toMatch(/limits.tokens/);
+    expect(runSettings({ limits: { retries: 1.5 } })).toMatch(/limits.retries/);
     expect(runSettings([1])).toMatch(/object/);
   });
 });

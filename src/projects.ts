@@ -27,6 +27,8 @@ export interface ProjectEntry {
   readonly added: string;
   /** Its memory in Grafeno: made when the project's first session starts. */
   readonly namespace: string;
+  /** Other folders the project works in, besides its own (`path`). */
+  readonly folders?: readonly string[];
 }
 
 export function projectsFile(env: Record<string, string | undefined> = process.env): string {
@@ -82,6 +84,9 @@ export function loadProjects(file = projectsFile(), base = sharedNamespace()): P
         name: p.name,
         path: p.path,
         added: typeof p.added === "string" ? p.added : "",
+        ...(Array.isArray(p.folders) && p.folders.every((f) => typeof f === "string")
+          ? { folders: p.folders }
+          : {}),
         // Listed before projects had a namespace: given the one it would get now.
         namespace:
           typeof p.namespace === "string" && p.namespace !== ""
@@ -120,9 +125,12 @@ export function projectAt(
     const rel = relative(resolve(root), here);
     return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
   };
+  // In its own folder or one of its others: the deepest holding it.
+  const depth = (p: ProjectEntry) =>
+    Math.max(...[p.path, ...(p.folders ?? [])].filter(inside).map((f) => f.length));
   return loadProjects(file, base)
-    .filter((p) => inside(p.path))
-    .sort((a, b) => b.path.length - a.path.length)[0];
+    .filter((p) => [p.path, ...(p.folders ?? [])].some(inside))
+    .sort((a, b) => depth(b) - depth(a))[0];
 }
 
 /**
@@ -132,18 +140,29 @@ export function projectAt(
  * entry found is returned.
  */
 export function addProject(
-  folder: string,
+  folder: string | undefined,
   name: string | undefined,
   options: {
     readonly file?: string;
     readonly create?: boolean;
     readonly git?: boolean;
     readonly base?: string;
+    /** Other folders it works in; each must exist. */
+    readonly folders?: readonly string[];
   } = {},
 ): ProjectEntry {
   const file = options.file ?? projectsFile();
   const base = options.base ?? sharedNamespace();
-  const path = resolve(folder);
+  if (folder === undefined && (name === undefined || name.trim() === ""))
+    throw new Error("A project with no folder of its own needs a name.");
+  // No folder given: one of its own, beside the list of projects.
+  const path = resolve(
+    folder ?? join(dirname(file), "projects", projectNamespace("p", name ?? "").slice(3)),
+  );
+  const folders = [...new Set((options.folders ?? []).map((f) => resolve(f)))].filter(
+    (f) => f !== path,
+  );
+  for (const f of folders) if (!existsSync(f)) throw new Error(`${f} does not exist.`);
   const projects = loadProjects(file, base);
   const known = projects.find((p) => resolve(p.path) === path);
   if (known) return known;
@@ -158,7 +177,7 @@ export function addProject(
     namespace = `${projectNamespace(base, chosen)}-${String(n)}`;
   }
   if (!existsSync(path)) {
-    if (options.create !== true) throw new Error(`${path} does not exist.`);
+    if (options.create !== true && folder !== undefined) throw new Error(`${path} does not exist.`);
     mkdirSync(path, { recursive: true });
   }
   if (options.git !== false && !existsSync(join(path, ".git"))) {
@@ -168,7 +187,13 @@ export function addProject(
       // Without git the project still works; runs then share its folder.
     }
   }
-  const entry: ProjectEntry = { name: chosen, path, added: new Date().toISOString(), namespace };
+  const entry: ProjectEntry = {
+    name: chosen,
+    path,
+    added: new Date().toISOString(),
+    namespace,
+    ...(folders.length > 0 ? { folders } : {}),
+  };
   save([...projects, entry], file);
   return entry;
 }

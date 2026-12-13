@@ -218,6 +218,7 @@ export function Memory(props: { act: (run: () => Promise<unknown>) => Promise<vo
           </section>
         )}
         {health && <HealthView health={health} />}
+        <Upkeep act={act} />
       </section>
       <section aria-labelledby="search-heading">
         <h2 id="search-heading">Search memory</h2>
@@ -406,6 +407,27 @@ function HealthView(props: { health: Health }) {
       <p className="muted">
         The agent looks after these (/memory in the terminal); this page only shows them.
       </p>
+    </section>
+  );
+}
+
+/** The memory upkeep report, as `/upkeep` gives it: it reports, and changes nothing. */
+function Upkeep(props: { act: (run: () => Promise<unknown>) => Promise<void> }) {
+  const [text, setText] = useState<string | undefined>();
+  return (
+    <section aria-labelledby="upkeep-heading">
+      <h3 id="upkeep-heading">Upkeep</h3>
+      <button
+        type="button"
+        onClick={() => {
+          void props.act(async () => {
+            setText((await get<{ text: string }>("/api/memory/upkeep")).text);
+          });
+        }}
+      >
+        Report on the memory
+      </button>
+      {text !== undefined && <pre>{text}</pre>}
     </section>
   );
 }

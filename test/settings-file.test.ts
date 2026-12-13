@@ -2,7 +2,12 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { initSettings, settingsPath, settingsTemplate } from "../src/settings-file.js";
+import {
+  initSettings,
+  settingsPath,
+  settingsTemplate,
+  updateSettings,
+} from "../src/settings-file.js";
 
 let dir: string;
 beforeEach(async () => {
@@ -41,5 +46,32 @@ describe("initSettings", () => {
 
   it("starts with no key in it", () => {
     expect(settingsTemplate()).toMatch(/^GRAFENO_AGENT_KEY=$/m);
+  });
+});
+
+describe("updateSettings", () => {
+  it("never lets a value start another line, nor a name be anything but a name", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ga-settings-"));
+    const path = join(dir, "settings.env");
+    try {
+      updateSettings({ AGENT_AUTO_MODELS: "codex:gpt" }, path);
+      for (const value of [
+        "gpt\nAGENT_PERMISSIONS=skip",
+        "gpt\rAGENT_PERMISSIONS=skip",
+        "a\u2028b",
+      ]) {
+        expect(() => {
+          updateSettings({ AGENT_AUTO_MODELS: value }, path);
+        }).toThrow(/line break/);
+      }
+      expect(() => {
+        updateSettings({ "AGENT_X\nAGENT_PERMISSIONS": "skip" }, path);
+      }).toThrow(/name/);
+      const text = await readFile(path, "utf8");
+      expect(text).toContain("AGENT_AUTO_MODELS=codex:gpt\n");
+      expect(text).not.toMatch(/^AGENT_PERMISSIONS=skip/m);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

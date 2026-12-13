@@ -77,4 +77,65 @@ describe("freeing the model's context", () => {
     expect(opened[1]?.[0]).toContain("What is it called?");
     await session.close();
   });
+
+  it("a new conversation after work carries how it ended into a checkpoint, for the next agent", async () => {
+    const vault = new FakeVault();
+    const provider: Provider = {
+      id: "codex",
+      name: "Codex",
+      signIn: "",
+      status: () => Promise.resolve({ installed: true, signedIn: true, detail: "ok" }),
+      models: () => Promise.resolve([]),
+      efforts: () => [],
+      usage: () => Promise.resolve(undefined),
+      modelName: (m) => m,
+      create: () => new FakeModel({ turns: [[{ say: "Parser done; tests pass." }]] }),
+    };
+    const session = await AgentSession.start({
+      config,
+      vault,
+      store: new SessionStore(join(dir, "sessions"), [config.agentKey]),
+      cwd: dir,
+      provider,
+      tools: () => [],
+    });
+    // Nothing said yet: nothing to carry.
+    await session.newConversation();
+    expect(vault.called("checkpoint")).toHaveLength(0);
+    await session.send("Write the CSV parser");
+    const resumesBefore = vault.called("resume").length;
+    await session.newConversation();
+    const saved = vault.called("checkpoint");
+    expect(saved).toHaveLength(1);
+    expect(String(saved[0]?.summary)).toContain(
+      'Last conversation: "Write the CSV parser" with Codex; last asked: Write the CSV parser; it ended with: Parser done; tests pass.',
+    );
+    // The resume is read again for the next conversation.
+    expect(vault.called("resume").length).toBeGreaterThan(resumesBefore);
+    await session.close();
+  });
+
+  it("tells the model to use memory quietly", async () => {
+    const vault = new FakeVault();
+    const session = await AgentSession.start({
+      config,
+      vault,
+      store: new SessionStore(join(dir, "sessions"), [config.agentKey]),
+      cwd: dir,
+      provider: {
+        id: "fake",
+        name: "Fake",
+        signIn: "",
+        status: () => Promise.resolve({ installed: true, signedIn: true, detail: "ok" }),
+        models: () => Promise.resolve([]),
+        efforts: () => [],
+        usage: () => Promise.resolve(undefined),
+        modelName: (m) => m,
+        create: () => new FakeModel({ turns: [[{ say: "ok" }]] }),
+      },
+      tools: () => [],
+    });
+    expect(session.memory.systemPrompt("")).toContain("Use memory quietly");
+    await session.close();
+  });
 });

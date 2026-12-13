@@ -267,6 +267,38 @@ describe("a run with a leader", { timeout: 60_000 }, () => {
     orchestrator.close();
   });
 
+  it("leads from a provider outside the team: it plans, and the tasks go to the team's models only", async () => {
+    const seen: { system: string; message: string; model?: string }[] = [];
+    const lead = { ...provider([], seen), id: "boss", name: "Boss" };
+    const workerSeen: { system: string; message: string; model?: string }[] = [];
+    const orchestrator = new Orchestrator({
+      provider: provider([], workerSeen),
+      project: { name: "shop", path: repo },
+      projectRoot: repo,
+      dataDir: join(dir, "data"),
+      metrics: false,
+      leader: { provider: "boss", model: "deep" },
+      leaderProvider: lead,
+      // The team: only the fake provider's small model takes tasks.
+      workerModels: { fake: ["small"] },
+    });
+    const planned = await orchestrator.plan("Write two files");
+    expect(planned.leader).toBe("boss/deep");
+    expect(planned.leaderMissing).toBeUndefined();
+    // The leader planned; the workers' provider was not asked to.
+    expect(seen.some((s) => s.system.includes("You are the planner"))).toBe(true);
+    expect(workerSeen.some((s) => s.system.includes("You are the planner"))).toBe(false);
+    // The roster the leader sees is the team: the leader's own provider is not in it.
+    const planning = seen.find((s) => s.system.includes("You are the planner"));
+    expect(planning?.system).toContain("- fake: small (deep)");
+    expect(planning?.system).not.toContain("- boss:");
+    for (const id of ["api", "docs"]) {
+      const route = planned.routes.get(id);
+      expect(route?.kind === "run" && route.model).toBe("small");
+    }
+    orchestrator.close();
+  });
+
   it("audits every task when told to: sends one back, approves it, and its suggestions reach the task after it", async () => {
     const seen: { system: string; message: string; model?: string }[] = [];
     const orchestrator = new Orchestrator({

@@ -1,8 +1,21 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useReducer,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { ApiError, get, pairFromAddress, post } from "./api.js";
-import { Memory } from "./Memory.js";
+import { Memories } from "./Memories.js";
+import { FolderPicker } from "./Folders.js";
 import { Providers } from "./Providers.js";
-import { Runs } from "./Runs.js";
+import { Runs, type Orchestrate } from "./Runs.js";
+import { Dashboard } from "./Dashboard.js";
+import { PROBLEM_LABELS, useProviderChecks } from "./provider-checks.js";
 import { Icon, type IconName } from "./Icon.js";
 import { Markdown } from "./markdown.js";
 import {
@@ -45,7 +58,13 @@ const SECTIONS = [
   ["providers", "Providers"],
   ["memory", "Memory"],
 ] as const;
-type Section = (typeof SECTIONS)[number][0];
+/** A phone-sized window, where the sidebar is a drawer over the page. */
+function narrowScreen(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(max-width: 44rem)").matches;
+}
+
+/** The views: the sidebar's, and the dashboard (the logo opens it). */
+type Section = (typeof SECTIONS)[number][0] | "home";
 
 type Phase =
   | { readonly kind: "loading" }
@@ -60,7 +79,9 @@ type Action =
 const EMPTY: View = { items: [], approvals: [], busy: false, turn: null, lastEvent: 0 };
 
 function reduce(view: View, action: Action): View {
-  return action.type === "reset" ? action.view : apply(view, action.event);
+  // A state read before events already shown is older than the view: it never takes it back.
+  if (action.type === "reset") return action.view.lastEvent < view.lastEvent ? view : action.view;
+  return apply(view, action.event);
 }
 
 export function App() {
@@ -195,6 +216,11 @@ interface Conversation {
   readonly messages: number;
 }
 
+interface Project {
+  readonly name: string;
+  readonly path: string;
+}
+
 interface Changes {
   readonly files: readonly {
     readonly path: string;
@@ -206,7 +232,7 @@ interface Changes {
   readonly removed: number;
 }
 
-const VIEW_ICONS: Record<Section, IconName> = {
+const VIEW_ICONS: Record<(typeof SECTIONS)[number][0], IconName> = {
   conversation: "chat",
   runs: "runs",
   providers: "providers",
@@ -244,7 +270,10 @@ function Shell(props: {
 }) {
   const { state, view, connected, problem, act, reload, runTick } = props;
   const [section, setSection] = useState<Section>("conversation");
-  const [sidebar, setSidebar] = useState(true);
+  const [orchestrate, setOrchestrate] = useState<Orchestrate | undefined>();
+  // On a phone the sidebar is a drawer: closed at first, and closed again once something is chosen.
+  const [sidebar, setSidebar] = useState(() => !narrowScreen());
+  const [newChatAsked, setNewChatAsked] = useState(0);
   const [panel, setPanel] = useState(true);
   const composer = useRef<HTMLTextAreaElement>(null);
 
@@ -262,21 +291,36 @@ function Shell(props: {
         // A new conversation is named by its first message, as the sidebar lists it.
         view.items.find((item) => item.kind === "user")?.text.split("\n")[0] ||
         "New conversation"
-      : (SECTIONS.find(([id]) => id === section)?.[1] ?? "");
+      : section === "home"
+        ? "Home"
+        : (SECTIONS.find(([id]) => id === section)?.[1] ?? "");
 
   return (
     <div
       className={`shell${sidebar ? "" : " no-sidebar"}${panel && section === "conversation" ? "" : " no-panel"}`}
     >
+      {sidebar && narrowScreen() && (
+        <div
+          className="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => {
+            setSidebar(false);
+          }}
+        />
+      )}
       {sidebar && (
         <Sidebar
           state={state}
           view={view}
           section={section}
-          show={setSection}
+          show={(next) => {
+            setSection(next);
+            if (narrowScreen()) setSidebar(false);
+          }}
           act={act}
           reload={reload}
           connected={connected}
+          newChatAsked={newChatAsked}
           hide={() => {
             setSidebar(false);
           }}
@@ -297,6 +341,13 @@ function Shell(props: {
             </button>
           )}
           <h1 className="title">{title}</h1>
+          <span className="mode-indicator">
+            {section === "runs"
+              ? "Orchestrator"
+              : state.mode?.auto
+                ? "Auto"
+                : `Specific · ${state.provider.name}`}
+          </span>
           {section === "conversation" && (
             <button
               type="button"
@@ -314,24 +365,54 @@ function Shell(props: {
 
         {section === "runs" && (
           <main className="page">
-            <Runs tick={runTick} act={act} />
+            <Runs tick={runTick} act={act} request={orchestrate} />
           </main>
         )}
         {section === "providers" && (
           <main className="page">
-            <Providers act={act} />
+            <Providers act={act} reload={reload} />
+          </main>
+        )}
+        {section === "home" && (
+          <main className="page">
+            <Dashboard
+              state={state}
+              newConversation={() => {
+                setSidebar(true);
+                setNewChatAsked((n) => n + 1);
+              }}
+              openConversations={() => {
+                setSection("conversation");
+              }}
+              open={setSection}
+            />
           </main>
         )}
         {section === "memory" && (
           <main className="page">
-            <Memory act={act} />
+            <Memories state={state} act={act} />
           </main>
         )}
         {section === "conversation" && (
           <main className="conversation">
             <ol className="log" role="log" aria-label="Conversation" aria-live="polite">
               {view.items.length === 0 && (
-                <li className="empty">Write what you want done in {state.project}.</li>
+                <li className="empty">
+                  <img
+                    className="empty-mark"
+                    src="/grafeno-mark.svg"
+                    width="220"
+                    height="220"
+                    alt=""
+                  />
+                  <span className="empty-name">G R A F E N O</span>
+                  <span className="empty-agent">Agent</span>
+                  <p>
+                    {state.home && !state.inProject
+                      ? "Write what you want done."
+                      : `Write what you want done in ${state.project}.`}
+                  </p>
+                </li>
               )}
               {blocks(view.items).map((block) =>
                 block.kind === "item" ? (
@@ -377,6 +458,10 @@ function Shell(props: {
               act={act}
               reload={reload}
               send={(text) => act(() => post("/api/chat", { text }))}
+              orchestrate={(text) => {
+                setOrchestrate({ text, at: Date.now() });
+                setSection("runs");
+              }}
               stop={() => {
                 void act(() => post("/api/chat/cancel"));
               }}
@@ -388,6 +473,8 @@ function Shell(props: {
         <SidePanel
           state={state}
           busy={view.busy}
+          act={act}
+          reload={reload}
           showMemory={() => {
             setSection("memory");
           }}
@@ -414,13 +501,31 @@ function Sidebar(props: {
   act: (run: () => Promise<unknown>) => Promise<void>;
   reload: () => Promise<void>;
   connected: boolean;
+  /** Changes when another view asks for a new conversation (the dashboard's button). */
+  newChatAsked: number;
   hide: () => void;
 }) {
-  const { state, view, section, show, act, reload, connected } = props;
+  const { state, view, section, show, act, reload, connected, newChatAsked } = props;
   const [conversations, setConversations] = useState<readonly Conversation[]>([]);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
-  const [open, setOpen] = useState(true);
+  const [projects, setProjects] = useState<readonly Project[]>([]);
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [projectForm, setProjectForm] = useState(false);
+  const [newChatTarget, setNewChatTarget] = useState<string | null | undefined>();
+  const [deleteTarget, setDeleteTarget] = useState<Conversation | undefined>();
+  const [removeTarget, setRemoveTarget] = useState<Project | undefined>();
+  const [removeChats, setRemoveChats] = useState(false);
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    items: readonly { label: string; run: () => void }[];
+  }>();
+  const menuRef = useRef<HTMLDivElement>(null);
+  /** What had the focus when the menu opened: it gets it back when the menu closes. */
+  const opener = useRef<HTMLElement | null>(null);
+  const nativePopover =
+    typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
   const current = state.conversation.id;
 
   useEffect(() => {
@@ -429,20 +534,209 @@ function Sidebar(props: {
     });
     // Read again when a conversation starts, changes, or a turn ends.
   }, [act, current, view.busy]);
+  useEffect(() => {
+    void get<{ projects: Project[] }>("/api/projects").then(
+      (read) => {
+        setProjects(read.projects);
+      },
+      () => undefined,
+    );
+  }, [state.path]);
+  useEffect(() => {
+    if (!menu) return;
+    // The keyboard goes into the menu, on its first item.
+    queueMicrotask(() => {
+      menuRef.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+    });
+    if (nativePopover) menuRef.current?.showPopover();
+    else {
+      const dismiss = (event: PointerEvent) => {
+        if (!menuRef.current?.contains(event.target as Node)) setMenu(undefined);
+      };
+      const escape = (event: globalThis.KeyboardEvent) => {
+        if (event.key === "Escape") setMenu(undefined);
+      };
+      document.addEventListener("pointerdown", dismiss);
+      document.addEventListener("keydown", escape);
+      return () => {
+        document.removeEventListener("pointerdown", dismiss);
+        document.removeEventListener("keydown", escape);
+      };
+    }
+  }, [menu, nativePopover]);
 
-  const shown = conversations.filter(
-    (c) => query.trim() === "" || c.title.toLowerCase().includes(query.trim().toLowerCase()),
-  );
-  const go = (run: () => Promise<unknown>) => {
-    void act(async () => {
-      await run();
-      await reload();
-      show("conversation");
+  const matching = (list: readonly Conversation[]) =>
+    list.filter(
+      (c) => query.trim() === "" || c.title.toLowerCase().includes(query.trim().toLowerCase()),
+    );
+  // Where the open conversation is: a project's folder, or null outside any project.
+  const here: string | null = state.home && !state.inProject ? null : (state.path ?? null);
+  const [openProjects, setOpenProjects] = useState<ReadonlySet<string>>(new Set());
+  const [others, setOthers] = useState<Readonly<Record<string, readonly Conversation[]>>>({});
+  const [loose, setLoose] = useState<readonly Conversation[]>([]);
+  const readOthers = useCallback((path: string) => {
+    void get<{ sessions: Conversation[] }>(
+      `/api/sessions?project=${encodeURIComponent(path)}`,
+    ).then(
+      (read) => {
+        if (path === "") setLoose(read.sessions);
+        else setOthers((known) => ({ ...known, [path]: read.sessions }));
+      },
+      () => undefined,
+    );
+  }, []);
+  useEffect(() => {
+    // Outside the open project: the conversations outside any project, and the projects open in the list.
+    if (state.home && state.inProject) readOthers("");
+    for (const path of openProjects) if (path !== here) readOthers(path);
+  }, [state.home, state.inProject, openProjects, here, readOthers, current, view.busy]);
+  const toggleProject = (path: string) => {
+    setOpenProjects((known) => {
+      const next = new Set(known);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
     });
   };
+  /** Opens a conversation, first opening where it is (a project, or outside any). */
+  const openConversation = (c: Conversation, where: string | null) => {
+    if (c.id === current && where === here) {
+      show("conversation");
+      return;
+    }
+    go(async () => {
+      if (where !== here) await post("/api/projects/select", { path: where });
+      return post(`/api/sessions/${encodeURIComponent(c.id)}/resume`);
+    });
+  };
+  const conversationItems = (list: readonly Conversation[], where: string | null) => {
+    const items = matching(list);
+    if (items.length === 0)
+      return (
+        <li className="muted side-note">{query ? "Nothing matches." : "No conversations yet."}</li>
+      );
+    return items.map((c) => {
+      const open = c.id === current && where === here;
+      return (
+        <li key={c.id}>
+          <button
+            type="button"
+            className="side-item conversation-item"
+            aria-current={section === "conversation" && open ? "page" : undefined}
+            disabled={view.busy && !open}
+            title={c.title}
+            onClick={() => {
+              openConversation(c, where);
+            }}
+            onContextMenu={(event) => {
+              openMenu(event, [
+                {
+                  label: "Open conversation",
+                  run: () => {
+                    openConversation(c, where);
+                  },
+                },
+                {
+                  label: "New conversation",
+                  run: () => {
+                    newChat(where);
+                  },
+                },
+                ...(open || where !== here
+                  ? []
+                  : [
+                      {
+                        label: "Delete conversation",
+                        run: () => {
+                          setDeleteTarget(c);
+                        },
+                      },
+                    ]),
+              ]);
+            }}
+          >
+            {c.title || "New conversation"}
+          </button>
+        </li>
+      );
+    });
+  };
+  const [notice, setNotice] = useState("");
+  const go = (run: () => Promise<unknown>) => {
+    setNotice("");
+    void act(async () => {
+      const answer = await run();
+      await reload();
+      show("conversation");
+      // Said by the server when it could not do quite what was asked (a provider switched off).
+      const said = (answer as { notice?: unknown } | undefined)?.notice;
+      if (typeof said === "string") setNotice(said);
+    });
+  };
+  const selectProject = (path: string) => {
+    go(() => post("/api/projects/select", { path }));
+  };
+  const newChat = (path: string | null = null) => {
+    setNewChatTarget(path);
+  };
+  useEffect(() => {
+    if (newChatAsked > 0) setNewChatTarget(null);
+  }, [newChatAsked]);
+  const openMenu = (
+    event: MouseEvent<HTMLElement>,
+    items: readonly { label: string; run: () => void }[],
+  ) => {
+    event.preventDefault();
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setMenu({
+      x: Math.min(event.clientX, window.innerWidth - 220),
+      y: Math.min(event.clientY, window.innerHeight - items.length * 42 - 12),
+      items,
+    });
+  };
+  const projectActions = [
+    {
+      label: "New conversation",
+      run: () => {
+        newChat();
+      },
+    },
+    {
+      label: "New project",
+      run: () => {
+        setProjectForm(true);
+      },
+    },
+    {
+      label: "Show projects",
+      run: () => {
+        setProjectsOpen(true);
+      },
+    },
+    ...(state.path && !(state.home && !state.inProject)
+      ? [
+          {
+            label: "Add this folder to projects",
+            run: () => {
+              void act(async () => {
+                await post("/api/projects/new", { name: state.project, path: state.path });
+                setProjects((await get<{ projects: Project[] }>("/api/projects")).projects);
+                setProjectsOpen(true);
+              });
+            },
+          },
+        ]
+      : []),
+  ];
 
   return (
-    <nav className="sidebar" aria-label="Sidebar">
+    <nav
+      className="sidebar"
+      aria-label="Sidebar"
+      onContextMenu={(event) => {
+        if (event.target === event.currentTarget) openMenu(event, projectActions);
+      }}
+    >
       <div className="sidebar-top">
         <button
           type="button"
@@ -452,7 +746,17 @@ function Sidebar(props: {
         >
           <Icon name="sidebar" />
         </button>
-        <span className="brand">Grafeno Agent</span>
+        <button
+          type="button"
+          className="brand"
+          aria-label="Grafeno Agent: home"
+          aria-current={section === "home" ? "page" : undefined}
+          onClick={() => {
+            show("home");
+          }}
+        >
+          <img src="/grafeno-mark.svg" width="28" height="28" alt="" /> GRAFENO <span>Agent</span>
+        </button>
       </div>
       <ul className="side-actions">
         <li>
@@ -461,7 +765,7 @@ function Sidebar(props: {
             className="side-item"
             disabled={view.busy}
             onClick={() => {
-              go(() => post("/api/sessions/new"));
+              newChat();
             }}
           >
             <Icon name="plus" /> New conversation
@@ -514,77 +818,582 @@ function Sidebar(props: {
         </div>
       )}
       <div className="side-group">
-        <button
-          type="button"
-          className="group-title"
-          aria-expanded={open}
-          onClick={() => {
-            setOpen(!open);
+        <div className="project-header">
+          <button
+            type="button"
+            className="group-title"
+            aria-expanded={projectsOpen}
+            onClick={() => {
+              setProjectsOpen(!projectsOpen);
+            }}
+            onContextMenu={(event) => {
+              openMenu(event, projectActions);
+            }}
+          >
+            PROJECTS <Icon name={projectsOpen ? "down" : "chevron"} className="small" />
+          </button>
+          <button
+            type="button"
+            className="menu-trigger"
+            aria-label="Project actions"
+            aria-haspopup="menu"
+            onClick={(event) => {
+              openMenu(event, projectActions);
+            }}
+          >
+            ···
+          </button>
+        </div>
+        {projectsOpen && (
+          <ul className="project-list" aria-label="Projects">
+            {projects.map((project) => {
+              const here = state.inProject !== false && project.path === state.path;
+              const expanded = openProjects.has(project.path);
+              const list = here ? conversations : (others[project.path] ?? []);
+              return (
+                <li key={project.path}>
+                  <button
+                    type="button"
+                    className="side-item project-item"
+                    aria-expanded={expanded}
+                    aria-current={here ? "page" : undefined}
+                    onClick={() => {
+                      toggleProject(project.path);
+                    }}
+                    onContextMenu={(event) => {
+                      openMenu(event, [
+                        {
+                          label: `Open ${project.name}`,
+                          run: () => {
+                            selectProject(project.path);
+                          },
+                        },
+                        {
+                          label: "New conversation here",
+                          run: () => {
+                            newChat(project.path);
+                          },
+                        },
+                        {
+                          label: "New project",
+                          run: () => {
+                            setProjectForm(true);
+                          },
+                        },
+                        {
+                          label: "Copy folder path",
+                          run: () => {
+                            void navigator.clipboard.writeText(project.path);
+                          },
+                        },
+                        // The open one too, where there is a place outside projects to go on in.
+                        ...(here && !state.home
+                          ? []
+                          : [
+                              {
+                                label: "Remove from project list",
+                                run: () => {
+                                  setRemoveTarget(project);
+                                },
+                              },
+                            ]),
+                      ]);
+                    }}
+                  >
+                    <Icon name={expanded ? "down" : "chevron"} className="small" /> {project.name}
+                  </button>
+                  {expanded && (
+                    <ul
+                      className="conversations nested"
+                      aria-label={`Conversations in ${project.name}`}
+                    >
+                      {conversationItems(list, project.path)}
+                      <li>
+                        <button
+                          type="button"
+                          className="side-item muted"
+                          onClick={() => {
+                            newChat(project.path);
+                          }}
+                        >
+                          <Icon name="plus" /> New conversation here
+                        </button>
+                      </li>
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
+            <li>
+              <button
+                type="button"
+                className="side-item"
+                onClick={() => {
+                  setProjectForm(true);
+                }}
+              >
+                <Icon name="plus" /> New project
+              </button>
+            </li>
+          </ul>
+        )}
+        {/* The conversations outside any project, one after another (no heading). */}
+        <ul className="conversations" aria-label="Conversations">
+          {/* Without a place apart, these are the open project's own. */}
+          {conversationItems(
+            state.home && state.inProject ? loose : conversations,
+            state.home ? null : here,
+          )}
+        </ul>
+      </div>
+      <p className="side-notice" role="status">
+        {notice}
+      </p>
+      <p className="side-foot">
+        <span className={`dot${connected ? " on" : ""}`} aria-hidden="true" />
+        {connected ? "This computer" : "Reconnecting…"}
+      </p>
+      {newChatTarget !== undefined && (
+        <NewConversationDialog
+          currentProvider={state.provider.id}
+          project={
+            newChatTarget === null
+              ? state.home
+                ? "no project"
+                : state.project
+              : (projects.find((project) => project.path === newChatTarget)?.name ?? state.project)
+          }
+          onClose={() => {
+            setNewChatTarget(undefined);
+          }}
+          onCreate={(provider) => {
+            const target = newChatTarget;
+            go(async () => {
+              // null: a conversation outside any project (when the server keeps them apart).
+              if (target !== here && (target !== null || state.home))
+                await post("/api/projects/select", { path: target });
+              await post("/api/sessions/new", provider ? { provider } : {});
+            });
+            setNewChatTarget(undefined);
+          }}
+        />
+      )}
+      <div
+        ref={menuRef}
+        popover={nativePopover ? "auto" : undefined}
+        data-fallback-open={!nativePopover && menu ? "true" : undefined}
+        className="context-menu"
+        role="menu"
+        aria-label="Actions"
+        style={menu ? { left: Math.max(8, menu.x), top: Math.max(8, menu.y) } : undefined}
+        onToggle={(event) => {
+          if (event.newState === "closed") {
+            setMenu(undefined);
+            opener.current?.focus();
+          }
+        }}
+        onKeyDown={(event) => {
+          const items = [
+            ...(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? []),
+          ];
+          const at = items.indexOf(document.activeElement as HTMLButtonElement);
+          const to =
+            event.key === "ArrowDown"
+              ? (at + 1) % items.length
+              : event.key === "ArrowUp"
+                ? (at - 1 + items.length) % items.length
+                : event.key === "Home"
+                  ? 0
+                  : event.key === "End"
+                    ? items.length - 1
+                    : undefined;
+          if (to !== undefined) {
+            event.preventDefault();
+            items[to]?.focus();
+          } else if (event.key === "Escape" && !nativePopover) {
+            setMenu(undefined);
+            opener.current?.focus();
+          }
+        }}
+      >
+        {menu?.items.map((item) => (
+          <button
+            type="button"
+            role="menuitem"
+            key={item.label}
+            onClick={() => {
+              if (nativePopover) menuRef.current?.hidePopover();
+              else setMenu(undefined);
+              item.run();
+            }}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      {projectForm && (
+        <ProjectDialog
+          onClose={() => {
+            setProjectForm(false);
+          }}
+          onCreate={(name, folders) => {
+            void act(async () => {
+              // The first folder is the project's own; none: it gets one of its own.
+              const created = await post<{ project: Project }>("/api/projects/new", {
+                name,
+                ...(folders[0] ? { path: folders[0] } : {}),
+                folders: folders.slice(1),
+              });
+              await post("/api/projects/select", { path: created.project.path });
+              setProjectForm(false);
+              await reload();
+              show("conversation");
+            });
+          }}
+        />
+      )}
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Delete conversation?"
+          detail={`${deleteTarget.title || "This conversation"} will be removed from this project.`}
+          onClose={() => {
+            setDeleteTarget(undefined);
+          }}
+          onConfirm={() => {
+            void act(async () => {
+              await post(`/api/sessions/${encodeURIComponent(deleteTarget.id)}/delete`);
+              setConversations((list) => list.filter((item) => item.id !== deleteTarget.id));
+              setDeleteTarget(undefined);
+            });
+          }}
+        />
+      )}
+      {removeTarget && (
+        <ConfirmDialog
+          title="Remove project from list?"
+          detail={`${removeTarget.name} will disappear from this list. Its folder, runs and Grafeno memory stay on this computer.`}
+          confirmLabel="Remove"
+          onClose={() => {
+            setRemoveTarget(undefined);
+            setRemoveChats(false);
+          }}
+          onConfirm={() => {
+            void act(async () => {
+              await post("/api/projects/remove", {
+                path: removeTarget.path,
+                conversations: removeChats,
+              });
+              setProjects((list) => list.filter((project) => project.path !== removeTarget.path));
+              setRemoveTarget(undefined);
+              setRemoveChats(false);
+              // Every view showing it leaves it: the conversation, its memory.
+              window.dispatchEvent(new CustomEvent("projects-changed"));
+              await reload();
+            });
           }}
         >
-          {state.project} <Icon name={open ? "down" : "chevron"} className="small" />
-        </button>
-        {open && (
-          <ul className="conversations" aria-label={`Conversations in ${state.project}`}>
-            {shown.length === 0 && (
-              <li className="muted side-note">
-                {query ? "Nothing matches." : "No conversations yet."}
-              </li>
-            )}
-            {shown.map((c) => (
-              <li key={c.id}>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={removeChats}
+              onChange={(e) => {
+                setRemoveChats(e.target.checked);
+              }}
+            />{" "}
+            Also delete its conversations
+          </label>
+        </ConfirmDialog>
+      )}
+    </nav>
+  );
+}
+
+function NewConversationDialog(props: {
+  currentProvider: string;
+  project: string;
+  onClose: () => void;
+  onCreate: (provider: string | undefined) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const { providers: listed } = useProviderChecks();
+  const providers = (listed ?? []).filter((p) => p.enabled);
+  const [chosen, setChosen] = useState<string | undefined>();
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  const ready = providers.filter((p) => p.ready === true && p.problem !== "quota");
+  // The current agent when it is ready, else the first ready one; the person's choice wins.
+  const selected =
+    chosen ??
+    (ready.some((p) => p.id === props.currentProvider)
+      ? props.currentProvider
+      : (ready[0]?.id ?? ""));
+  const loading = listed === undefined;
+  return (
+    <dialog
+      ref={dialog}
+      className="project-dialog new-conversation-dialog"
+      aria-labelledby={titleId}
+      onClose={props.onClose}
+    >
+      <form
+        method="dialog"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!loading) props.onCreate(selected || undefined);
+        }}
+      >
+        <div>
+          <h2 id={titleId}>New conversation</h2>
+          <p className="muted">Choose the agent for {props.project}.</p>
+        </div>
+        {loading ? (
+          <p className="muted" role="status">
+            Listing the agents…
+          </p>
+        ) : providers.length === 0 ? (
+          <p className="muted">
+            No agent is switched on: Providers turns one on. This chat will start without a model.
+          </p>
+        ) : (
+          <fieldset className="agent-choices">
+            <legend>Agent</legend>
+            {providers.map((provider) => {
+              const usable = provider.ready === true && provider.problem !== "quota";
+              return (
+                <label key={provider.id} className="agent-choice">
+                  <input
+                    type="radio"
+                    name="provider"
+                    value={provider.id}
+                    disabled={!usable}
+                    checked={selected === provider.id}
+                    onChange={() => {
+                      setChosen(provider.id);
+                    }}
+                  />
+                  <span>{provider.name}</span>
+                  {provider.ready === undefined ? (
+                    <small aria-live="polite">checking…</small>
+                  ) : provider.problem ? (
+                    <small className="agent-problem" title={provider.detail}>
+                      {PROBLEM_LABELS[provider.problem]}
+                    </small>
+                  ) : provider.id === props.currentProvider ? (
+                    <small>Current</small>
+                  ) : null}
+                </label>
+              );
+            })}
+          </fieldset>
+        )}
+        <div className="dialog-actions">
+          <button type="button" onClick={() => dialog.current?.close()}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={loading}>
+            Create conversation
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+function ProjectDialog(props: {
+  onClose: () => void;
+  onCreate: (name: string, folders: readonly string[]) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [name, setName] = useState("");
+  const [folders, setFolders] = useState<readonly string[]>([]);
+  const [typed, setTyped] = useState("");
+  const [picking, setPicking] = useState(false);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  const add = (more: readonly string[]) => {
+    setFolders((list) => [...list, ...more.filter((f) => f !== "" && !list.includes(f))]);
+  };
+  return (
+    <dialog
+      ref={dialog}
+      className="project-dialog"
+      aria-label="New project"
+      onClose={(event) => {
+        // The folder picker's own closing reaches here too: only this dialog's ends it.
+        if (event.target === event.currentTarget) props.onClose();
+      }}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          props.onCreate(name.trim(), [...folders, ...(typed.trim() ? [typed.trim()] : [])]);
+        }}
+      >
+        <h2>New project</h2>
+        <p>
+          Its folders are optional: with none, it gets a folder of its own. The first is its main
+          one, created with Git if needed.
+        </p>
+        <label>
+          Name
+          <input
+            required={folders.length === 0 && typed.trim() === ""}
+            maxLength={64}
+            value={name}
+            onChange={(event) => {
+              setName(event.target.value);
+            }}
+            placeholder="Project name"
+          />
+        </label>
+        {folders.length > 0 && (
+          <ul className="chosen-folders" aria-label="The project's folders">
+            {folders.map((f, i) => (
+              <li key={f}>
+                <span className="muted">{i === 0 ? "Main" : "Also"}</span>
+                <code>{f}</code>
                 <button
                   type="button"
-                  className="side-item conversation-item"
-                  aria-current={section === "conversation" && c.id === current ? "page" : undefined}
-                  disabled={view.busy && c.id !== current}
-                  title={c.title}
+                  className="icon-button"
+                  aria-label={`Take off ${f}`}
                   onClick={() => {
-                    if (c.id === current) show("conversation");
-                    else go(() => post(`/api/sessions/${encodeURIComponent(c.id)}/resume`));
+                    setFolders((list) => list.filter((x) => x !== f));
                   }}
                 >
-                  {c.title || "New conversation"}
+                  ×
                 </button>
               </li>
             ))}
           </ul>
         )}
-      </div>
-      <p className="side-foot">
-        <span className={`dot${connected ? " on" : ""}`} aria-hidden="true" />
-        {connected ? "This computer" : "Reconnecting…"}
-      </p>
-    </nav>
+        <div className="folder-add">
+          <label>
+            <span className="hidden">Folder path</span>
+            <input
+              value={typed}
+              onChange={(event) => {
+                setTyped(event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && typed.trim() !== "") {
+                  event.preventDefault();
+                  add([typed.trim()]);
+                  setTyped("");
+                }
+              }}
+              placeholder="Type a folder path (optional)"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={typed.trim() === ""}
+            onClick={() => {
+              add([typed.trim()]);
+              setTyped("");
+            }}
+          >
+            Add
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPicking(true);
+            }}
+          >
+            Browse…
+          </button>
+        </div>
+        <div className="buttons">
+          <button type="button" onClick={() => dialog.current?.close()}>
+            Cancel
+          </button>
+          <button type="submit" className="primary">
+            Create project
+          </button>
+        </div>
+      </form>
+      {picking && (
+        <FolderPicker
+          onClose={() => {
+            setPicking(false);
+          }}
+          onChoose={add}
+        />
+      )}
+    </dialog>
   );
 }
 
-function SidePanel(props: { state: ServerState; busy: boolean; showMemory: () => void }) {
-  const { state, busy, showMemory } = props;
+function ConfirmDialog(props: {
+  title: string;
+  detail: string;
+  confirmLabel?: string;
+  onClose: () => void;
+  onConfirm: () => void;
+  children?: ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  return (
+    <dialog ref={dialog} className="project-dialog" onClose={props.onClose}>
+      <h2>{props.title}</h2>
+      <p>{props.detail}</p>
+      {props.children}
+      <div className="buttons">
+        <button type="button" onClick={() => dialog.current?.close()}>
+          Keep
+        </button>
+        <button type="button" className="danger" onClick={props.onConfirm}>
+          {props.confirmLabel ?? "Delete"}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+function SidePanel(props: {
+  state: ServerState;
+  busy: boolean;
+  showMemory: () => void;
+  act: (run: () => Promise<unknown>) => Promise<void>;
+  reload: () => Promise<void>;
+}) {
+  const { state, busy, showMemory, act, reload } = props;
+  const [said, setSaid] = useState("");
   const [changes, setChanges] = useState<Changes | undefined>();
   const [session, setSession] = useState(state.session);
+  const [repo, setRepo] = useState({ root: state.gitRoot, branch: state.branch });
+
+  // Only the latest reading is shown: an earlier one that answers late is dropped.
+  const reading = useRef(0);
+  const refreshGit = useCallback(() => {
+    const mine = ++reading.current;
+    void get<Changes>("/api/changes").then(
+      (read) => {
+        if (mine === reading.current) setChanges(read);
+      },
+      () => undefined,
+    );
+    void get<ServerState>("/api/state").then(
+      (read) => {
+        if (mine !== reading.current) return;
+        setSession(read.session);
+        setRepo({ root: read.gitRoot, branch: read.branch });
+      },
+      () => undefined,
+    );
+  }, []);
 
   useEffect(() => {
     // What the work changed, read again after each turn.
     if (busy) return;
-    let gone = false;
-    void get<Changes>("/api/changes").then(
-      (read) => {
-        if (!gone) setChanges(read);
-      },
-      () => undefined,
-    );
-    // The context a turn used shows once it ends.
-    void get<ServerState>("/api/state").then(
-      (read) => {
-        if (!gone) setSession(read.session);
-      },
-      () => undefined,
-    );
-    return () => {
-      gone = true;
-    };
-  }, [busy, state.conversation.id]);
+    refreshGit();
+  }, [busy, state.conversation.id, refreshGit]);
 
   const context = session?.context;
   const turns = session?.turns ?? 0;
@@ -602,20 +1411,35 @@ function SidePanel(props: { state: ServerState; busy: boolean; showMemory: () =>
             <Icon name="computer" /> This computer
           </li>
           <li title={state.path}>
-            <Icon name="folder" /> {state.project}
+            <Icon name="folder" /> {state.home && !state.inProject ? "No project" : state.project}
             {state.path && <span className="muted"> · {state.path}</span>}
           </li>
-          {state.branch && (
-            <li>
-              <Icon name="branch" /> {state.branch}
-            </li>
-          )}
           <li>
             <button type="button" className="side-item" onClick={showMemory}>
               <Icon name="memory" /> Memory
             </button>
           </li>
         </ul>
+      </section>
+      <section aria-labelledby="git-heading" className="git-section">
+        <h2 id="git-heading" className="row">
+          Git{" "}
+          <button type="button" className="mini-button" onClick={refreshGit}>
+            Refresh
+          </button>
+        </h2>
+        {repo.root ? (
+          <>
+            <p title={repo.root}>
+              <Icon name="folder" /> {repo.root}
+            </p>
+            <p>
+              <Icon name="branch" /> {repo.branch || "No branch yet"}
+            </p>
+          </>
+        ) : (
+          <p className="muted">This project is not a Git repository.</p>
+        )}
       </section>
       <section aria-labelledby="context-heading">
         <h2 id="context-heading" className="row">
@@ -647,6 +1471,38 @@ function SidePanel(props: { state: ServerState; busy: boolean; showMemory: () =>
             {turns === 0
               ? "Nothing sent yet."
               : `${String(turns)} turn${turns === 1 ? "" : "s"} · the provider did not say how full the context is.`}
+          </p>
+        )}
+        <div className="buttons">
+          <button
+            type="button"
+            disabled={busy}
+            title="The model saves where the work stands in memory (/checkpoint)"
+            onClick={() => {
+              setSaid("");
+              void act(() => post("/api/chat/checkpoint"));
+            }}
+          >
+            Checkpoint
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            title="Saves a checkpoint, and the model goes on with a fresh context; the conversation is kept (/fresh)"
+            onClick={() => {
+              void act(async () => {
+                const answer = await post<{ notice: string }>("/api/chat/fresh");
+                setSaid(answer.notice);
+                await reload();
+              });
+            }}
+          >
+            Fresh
+          </button>
+        </div>
+        {said && (
+          <p className="muted" role="status">
+            {said}
           </p>
         )}
       </section>
@@ -715,6 +1571,37 @@ function ToolGroup(props: { items: readonly Item[] }) {
   );
 }
 
+/**
+ * A reply as it is written. Text that comes in whole blocks (some agents
+ * send a message at once) is shown a little at a time, faster the more is
+ * waiting, so it reads as it comes; a reply read from the record is whole.
+ */
+function Reply(props: { text: string; streaming: boolean }) {
+  const full = props.text.trimStart(); // A reply after a tool call often starts with blank lines.
+  const [shown, setShown] = useState(props.streaming ? 0 : full.length);
+  const reduced =
+    typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  useEffect(() => {
+    if (reduced || shown >= full.length) return;
+    const frame = requestAnimationFrame(() => {
+      // About a second for what is waiting, at least a few characters a frame.
+      setShown((at) => Math.min(full.length, at + Math.max(4, Math.ceil((full.length - at) / 40))));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+    };
+  }, [shown, full.length, reduced]);
+  const text = reduced ? full : full.slice(0, shown);
+  return (
+    <div className="md">
+      <Markdown text={text} />
+      {text.length < full.length || props.streaming ? (
+        <span className="caret" aria-hidden="true" />
+      ) : null}
+    </div>
+  );
+}
+
 function Message({ item }: { item: Item }) {
   switch (item.kind) {
     case "user":
@@ -728,10 +1615,7 @@ function Message({ item }: { item: Item }) {
       return (
         <li className="message assistant" aria-busy={item.streaming}>
           <span className="who">Agent</span>
-          {/* A reply after a tool call often starts with blank lines. */}
-          <div className="md">
-            <Markdown text={item.text.trimStart()} />
-          </div>
+          <Reply text={item.text} streaming={item.streaming} />
         </li>
       );
     case "tool":
@@ -803,14 +1687,29 @@ function Composer(props: {
   act: (run: () => Promise<unknown>) => Promise<void>;
   reload: () => Promise<void>;
   send: (text: string) => Promise<void>;
+  /** Orchestrator mode: the message becomes a run's request, planned for approval. */
+  orchestrate: (text: string) => void;
   stop: () => void;
 }) {
   const { inputRef, busy, state, act, reload, send, stop } = props;
   const [text, setText] = useState("");
+  const [target, setTarget] = useState<"chat" | "orchestrator">(() =>
+    sessionStorage.getItem("composer-target") === "orchestrator" ? "orchestrator" : "chat",
+  );
+  const aim = (to: "chat" | "orchestrator") => {
+    setTarget(to);
+    sessionStorage.setItem("composer-target", to);
+  };
   const [models, setModels] = useState<readonly { id: string; name: string }[]>([]);
+  // The agents switched on: another may go on with this conversation.
+  const agents = (useProviderChecks().providers ?? []).filter((p) => p.enabled);
   const [mode, setMode] = useState(
     state.permissions.scope === "agent" ? "" : state.permissions.mode,
   );
+
+  useEffect(() => {
+    setMode(state.permissions.scope === "agent" ? "" : state.permissions.mode);
+  }, [state.conversation.id, state.permissions.mode, state.permissions.scope]);
 
   useEffect(() => {
     void get<{ models: { id: string; name: string }[] }>("/api/models").then(
@@ -823,7 +1722,13 @@ function Composer(props: {
 
   const submit = () => {
     const message = text.trim();
-    if (message === "" || busy) return;
+    if (message === "") return;
+    if (target === "orchestrator") {
+      setText("");
+      props.orchestrate(message);
+      return;
+    }
+    if (busy) return;
     setText("");
     void send(message);
   };
@@ -850,6 +1755,26 @@ function Composer(props: {
 
   return (
     <div className="composer-wrap">
+      <div className="segmented" role="group" aria-label="Send to">
+        <button
+          type="button"
+          aria-pressed={target === "chat"}
+          onClick={() => {
+            aim("chat");
+          }}
+        >
+          Chat
+        </button>
+        <button
+          type="button"
+          aria-pressed={target === "orchestrator"}
+          onClick={() => {
+            aim("orchestrator");
+          }}
+        >
+          Orchestrator
+        </button>
+      </div>
       <form
         className="composer"
         onSubmit={(e) => {
@@ -866,13 +1791,18 @@ function Composer(props: {
           autoFocus
           rows={2}
           value={text}
-          placeholder={`Message the agent in ${state.project} (Enter sends, Shift+Enter is a new line)`}
+          placeholder={
+            target === "orchestrator"
+              ? "Describe what to build: the leader plans it, you approve the plan…"
+              : `Ask ${state.provider.name}…`
+          }
+          title="Enter sends · Shift+Enter adds a line"
           onChange={(e) => {
             setText(e.target.value);
           }}
           onKeyDown={keys}
         />
-        {busy ? (
+        {busy && target === "chat" ? (
           <button type="button" className="round" aria-label="Stop" onClick={stop}>
             <Icon name="stop" />
           </button>
@@ -880,7 +1810,7 @@ function Composer(props: {
           <button
             type="submit"
             className="round primary"
-            aria-label="Send"
+            aria-label={target === "orchestrator" ? "Plan it" : "Send"}
             disabled={text.trim() === ""}
           >
             <Icon name="send" />
@@ -888,8 +1818,42 @@ function Composer(props: {
         )}
       </form>
       <div className="composer-bar">
-        <span className="muted provider-name">{state.provider.name}</span>
-        <label className="pick" title={state.provider.name}>
+        <label
+          className="pick pick-agent"
+          title="Another agent goes on with this conversation: it reads it first, which costs its tokens."
+        >
+          <span className="hidden">Agent</span>
+          <select
+            value={state.provider.id}
+            disabled={busy}
+            onChange={(e) => {
+              const id = e.target.value;
+              void act(async () => {
+                await post("/api/model", { provider: id, conversation: true });
+                await reload();
+              });
+            }}
+          >
+            {!agents.some((p) => p.id === state.provider.id) && (
+              <option value={state.provider.id}>{state.provider.name}</option>
+            )}
+            {agents.map((p) => (
+              <option
+                key={p.id}
+                value={p.id}
+                disabled={p.id !== state.provider.id && p.ready === false}
+              >
+                {p.name}
+                {p.ready === undefined
+                  ? " (checking…)"
+                  : p.problem && p.problem !== "quota"
+                    ? ` (${PROBLEM_LABELS[p.problem]})`
+                    : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="pick pick-model" title={state.provider.name}>
           <span className="hidden">Model</span>
           <select
             value={state.model}
@@ -906,16 +1870,16 @@ function Composer(props: {
           </select>
         </label>
         {efforts.length > 0 && (
-          <label className="pick">
+          <label className="pick pick-effort">
             <span className="hidden">Effort</span>
             <select
-              value={state.effort ?? ""}
+              value={state.effort ?? "default"}
               disabled={busy}
               onChange={(e) => {
                 choose({ effort: e.target.value });
               }}
             >
-              {state.effort === null && <option value="">Default effort</option>}
+              <option value="default">Default effort</option>
               {efforts.map((effort) => (
                 <option key={effort} value={effort}>
                   {effort}
@@ -924,7 +1888,7 @@ function Composer(props: {
             </select>
           </label>
         )}
-        <label className="pick">
+        <label className="pick pick-permissions">
           <span className="hidden">Permissions</span>
           <select
             value={mode}

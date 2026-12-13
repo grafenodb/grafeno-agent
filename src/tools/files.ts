@@ -1,5 +1,5 @@
 import { mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, extname, join } from "node:path";
+import { dirname, extname } from "node:path";
 import type { PermissionDecision, Tool } from "../agent/tools.js";
 import { SKIPPED_DIRS, Workspace, forbiddenReason, matchesGlob } from "./workspace.js";
 
@@ -75,7 +75,7 @@ async function isBinary(path: string): Promise<boolean> {
 async function* walk(workspace: Workspace, dir: string): AsyncGenerator<string> {
   let entries;
   try {
-    entries = await readdir(join(workspace.root, dir), { withFileTypes: true });
+    entries = await readdir(workspace.absolute(dir), { withFileTypes: true });
   } catch {
     return;
   }
@@ -231,7 +231,7 @@ export function searchFilesTool(workspace: Workspace): Tool {
       const found: string[] = [];
       for await (const path of walk(workspace, relative)) {
         if (glob !== "" && !matchesGlob(path, glob)) continue;
-        const absolute = join(workspace.root, path);
+        const absolute = workspace.absolute(path);
         const info = await stat(absolute);
         if (info.size > MAX_FILE_BYTES || (await isBinary(absolute))) continue;
         const lines = (await readFile(absolute, "utf8")).split(/\r?\n/);

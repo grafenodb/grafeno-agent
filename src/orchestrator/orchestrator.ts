@@ -166,6 +166,17 @@ export interface OrchestratorOptions {
     readonly effort?: string;
   };
   /**
+   * The leader's provider when it is not one of the workers' (`providers`):
+   * it plans, decides and audits, and no task goes to it.
+   */
+  readonly leaderProvider?: Provider;
+  /**
+   * The run's team: for each worker provider, the only models its tasks may
+   * get (the router still picks among them by the task). Applies with or
+   * without Auto; an empty or missing list leaves the provider its own choice.
+   */
+  readonly workerModels?: Readonly<Record<string, readonly string[]>>;
+  /**
    * Which tasks the leader audits: `risk` (the default) every task but the
    * low-risk ones, which their checks decide; `all` every task.
    */
@@ -298,7 +309,11 @@ export class Orchestrator {
       ...(options.auto === true ? { auto: true } : {}),
       ...(options.affinity ? { affinity: options.affinity } : {}),
       ...(options.routing ? { routing: options.routing } : {}),
-      ...(options.models && options.auto === true ? { models: options.models } : {}),
+      ...(options.workerModels
+        ? { models: { ...(options.auto === true ? options.models : {}), ...options.workerModels } }
+        : options.models && options.auto === true
+          ? { models: options.models }
+          : {}),
       // Minimum sufficient routing, unless the router is the fixed rules alone.
       ...((options.router ?? "learned") !== "rules"
         ? {
@@ -951,7 +966,9 @@ export class Orchestrator {
     try {
       provider = this.pool.providerById(leader.provider);
     } catch {
-      return undefined;
+      // A leader from outside the team: it leads, and works on no task.
+      if (this.options.leaderProvider?.id !== leader.provider) return undefined;
+      provider = this.options.leaderProvider;
     }
     return {
       choice: {

@@ -47,9 +47,19 @@ export interface Entry {
 /** What `GET /api/state` answers, as far as this view needs it. */
 export interface ServerState {
   readonly project: string;
+  /** The server keeps conversations outside any project apart (in a folder of its own). */
+  readonly home?: boolean;
+  /** The open conversation is in a project (false: outside any). */
+  readonly inProject?: boolean;
   /** The project's folder, and its git branch when it has one. */
   readonly path?: string;
   readonly branch?: string | null;
+  readonly gitRoot?: string | null;
+  readonly mode?: {
+    readonly auto: boolean;
+    readonly members: readonly string[];
+    readonly models: Readonly<Record<string, readonly string[]>>;
+  };
   readonly efforts?: readonly string[];
   readonly session?: {
     readonly turns: number;

@@ -92,7 +92,8 @@ line:
 - **Views:** the conversation; runs (plan, tasks, attempts, review,
   pause, resume, cancel); approvals; providers and plan usage; memory and
   the palace.
-- Accessible (keyboard, labels, contrast), light and dark.
+- Accessible (keyboard, labels, contrast); one dark theme (since the
+  Grafeno look, below).
 - The PWA: a manifest, icons, and a service worker that caches only the
   interface's own files, never an API response. Opened while the server
   is down, it shows how to start it (`grafeno-agent web`); a browser
@@ -235,7 +236,8 @@ starts only when the user says so.
     is a new line, Escape stops a turn. A question takes the focus on its
     heading (a stray Enter does not answer it); Tab reaches Deny, then
     Allow; answered, the focus goes back to the message box. Live regions
-    say what happens. Light and dark follow the system.
+    say what happens. (Light and dark followed the system until the
+    Grafeno look made it dark only.)
   - The pure part (`ui/src/conversation.ts`: the view from the state and
     the events) has its own tests, `test/web/conversation.test.ts` (5).
   - Browser tests, `test/web/ui.test.ts` (6): `playwright-core` drives the
@@ -327,6 +329,63 @@ starts only when the user says so.
     `GET /api/changes`. Tests: 13 browser tests, 14 API tests;
     mutation-checked (links, folding, the context's refresh, taking up a
     conversation, untracked files).
+  - **The Grafeno look, projects, Auto and a provider per conversation
+    (2026-12-12).** One dark theme with Grafeno's mark and a monospace
+    face. The sidebar lists the registered projects (open one, add one,
+    take one off the list, a new conversation in it) and each
+    conversation's actions (open, delete, after asking); its menus are
+    real menus (the keyboard goes in, arrows move, Escape gives the focus
+    back). A new conversation asks which connected provider answers it,
+    and the conversation keeps it: taken up later, it goes on with it, or,
+    when that provider was switched off since, with the one in use, and the
+    sidebar says so. The panel gains a Git section (the repository's root
+    and branch, read again on demand). Providers can be searched, Auto
+    switched on and off, each provider put in or out of Auto, and the
+    models Auto may use chosen; "Use for chat" also makes it the agent's
+    provider, as `/connect` does. API: `GET /api/projects`, `POST
+/api/projects/new|select|remove`, `GET|POST /api/mode`, `GET
+/api/providers/:id/models`, `POST /api/sessions/:id/delete`, and a
+    provider in `POST /api/sessions/new` and `POST /api/model`.
+  - **Barriers found by review.** Auto's choices are written to the
+    settings file, one `NAME=value` a line: a model named with a line
+    break set any other setting (`AGENT_PERMISSIONS=skip` among them).
+    The API now takes only provider ids it knows and model ids without
+    spaces, line breaks, `,` or `;`, and `updateSettings` refuses a value
+    with a line break, or a name that is not one, whoever calls it. A new
+    project's folder must be on this computer: network shares and device
+    paths (`\\server\share`, `//server`, `\\?\`) are refused. Each is
+    tested and mutation-checked.
+  - **Leader, team and Orchestrator mode (2026-12-12).** New run chooses
+    the leader (any switched-on provider, or none) and the team (each
+    provider with any of its models or only some), and saves them as the
+    default (`GET|POST /api/team`, the same `AGENT_LEADER` and
+    `AGENT_TEAM` as `/leader` and `/team`). The composer has Chat and
+    Orchestrator: a message to the orchestrator opens Runs with its plan,
+    made with the saved leader and team, waiting for approval. Parity
+    with the terminal: a run's light mode and limits (tokens, minutes of
+    work, failed attempts), Checkpoint and Fresh in the side panel (`POST
+/api/chat/checkpoint|fresh`), and the upkeep report in Memory (`GET
+/api/memory/upkeep`, which changes nothing). Still only in the
+    terminal: the sandbox, unattended mode, sub-agent, skill, MCP and
+    plugin management, and the notices log.
+  - Memories, home and conversations outside projects. Memory lists the
+    projects' memories and the one shared by the conversations outside
+    projects (no label of its own, "No project"); opening one reads its
+    graph (`GET /api/memory/graph?project=<folder or empty>`: nodes,
+    facts and hyperedges, up to 4000, 12000 and 3000) and draws it on the
+    GPU (WebGL2, in Grafeno Studio's look: hexagonal cells, diamonds for hyperedges, rings for engrams); ForceAtlas2 runs in a worker of the page's own
+    origin, since the page's policy allows no `blob:` workers. A memory
+    chosen asks for its engrams (`GET /api/memory/engrams`). Conversations
+    without a project live in `<settings folder>/conversations` (state
+    `home`, `inProject`; `POST /api/projects/select {"path": null}`;
+    `GET /api/sessions?project=` lists another project's). The composer's
+    agent picker changes a started conversation's agent
+    (`POST /api/model {"provider", "conversation": true}`), leaving the
+    default alone. Claude Code streams its text (`--include-partial-
+messages`); other agents' whole messages are revealed progressively.
+    Providers are listed at once and checked one by one
+    (`GET /api/providers/:id/status`), each failure named. The logo opens
+    a home page.
   - Not used yet: Grafeno's collaboration tools (tasks under leases,
     goals, `events_sync`). The orchestrator keeps its own store; whether
     workers should claim their tasks in Grafeno is a separate decision.

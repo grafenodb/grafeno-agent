@@ -11,6 +11,7 @@ export const SETTING_KEYS = [
   "effort",
   "auto_providers",
   "leader",
+  "team",
 ] as const;
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
@@ -24,6 +25,8 @@ export interface SettingsSnapshot {
   readonly auto_providers: readonly string[];
   /** "provider/model", or "" for none. */
   readonly leader: string;
+  /** The workers of runs, "provider/model,provider", or "" for the providers chosen. */
+  readonly team: string;
   /** Each connection, and whether it is usable now. */
   readonly providers: readonly { readonly id: string; readonly state: string }[];
   /** The chat's provider's models and efforts. */
@@ -45,7 +48,7 @@ export interface SettingsPort {
 
 /** What is never changed by a model, and where the person changes it. */
 const REFUSED =
-  "Only mode, provider, model, effort, auto_providers and leader can be changed here. Keys, billing, permissions, the sandbox and Grafeno are the person's to change (/connect, /permissions, /sandbox, /palace).";
+  "Only mode, provider, model, effort, auto_providers, leader and team can be changed here. Keys, billing, permissions, the sandbox and Grafeno are the person's to change (/connect, /permissions, /sandbox, /palace).";
 
 /** Checks a change against what exists now; a sentence saying why not, or nothing. */
 export function checkSetting(
@@ -83,10 +86,19 @@ export function checkSetting(
     case "leader": {
       if (value === "") return undefined;
       const provider = value.split("/")[0] ?? "";
-      if (!known.has(provider)) return `Unknown provider in the leader: ${provider}.`;
-      return now.auto_providers.includes(provider)
-        ? undefined
-        : `The leader must be one of Auto's providers (${now.auto_providers.join(", ")}).`;
+      // A leader may be of a provider outside the team: it leads, and takes no task.
+      return known.has(provider) ? undefined : `Unknown provider in the leader: ${provider}.`;
+    }
+    case "team": {
+      if (value === "") return undefined;
+      for (const entry of value.split(",").map((e) => e.trim())) {
+        const provider = entry.split("/")[0] ?? "";
+        if (!known.has(provider)) return `Unknown provider in the team: ${provider}.`;
+        const model = entry.slice(provider.length + 1);
+        if (entry.includes("/") && !/^[\w.:/@+-]{1,200}$/.test(model))
+          return `Not a model id in the team: ${model}.`;
+      }
+      return undefined;
     }
     default:
       return REFUSED;
@@ -103,7 +115,7 @@ export function settingsTool(port: () => SettingsPort | undefined): Tool {
   return {
     name: SETTINGS_TOOL,
     description: [
-      "Reads or changes the agent's own settings: the mode (Auto or a specific provider), the chat's provider and model, how hard it thinks (effort), which providers Auto includes, and the leader of orchestrated runs.",
+      "Reads or changes the agent's own settings: the mode (Auto or a specific provider), the chat's provider and model, how hard it thinks (effort), which providers Auto includes, the leader of orchestrated runs, and their team (the providers and models that take the tasks).",
       'action "get" returns them, with each connection\'s state and the models there are. action "set" changes one key; the person approves it first.',
       "Keys, billing, permissions, the sandbox and Grafeno are never changed here: they are the person's.",
     ].join(" "),
@@ -114,7 +126,7 @@ export function settingsTool(port: () => SettingsPort | undefined): Tool {
         key: { type: "string", enum: [...SETTING_KEYS] },
         value: {
           description:
-            'The new value: "auto"/"specific" for mode, a provider id (or "none"), a model id, an effort, a list of provider ids for auto_providers, "provider/model" (or "") for leader.',
+            'The new value: "auto"/"specific" for mode, a provider id (or "none"), a model id, an effort, a list of provider ids for auto_providers, "provider/model" (or "") for leader, "provider/model,provider" (or "" for the providers chosen) for team.',
           anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
         },
       },

@@ -9,6 +9,7 @@
 //   args                 say the command-line arguments, as JSON
 //   system               say the system prompt
 //   slow                 never answer
+//   stream:<text>        say the text in pieces (stream_event deltas), then as one message
 //   anything else        say "echo:<message>"
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -100,6 +101,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     ok(JSON.stringify(args));
   } else if (message === "system") {
     const text = readFileSync(option("system-prompt-file"), "utf8");
+    say(text);
+    ok(text);
+  } else if (message.startsWith("stream:")) {
+    const text = message.slice("stream:".length);
+    for (const piece of text.match(/.{1,3}/g) ?? []) {
+      out({
+        type: "stream_event",
+        event: { type: "content_block_delta", delta: { type: "text_delta", text: piece } },
+      });
+    }
     say(text);
     ok(text);
   } else if (message === "slow") {

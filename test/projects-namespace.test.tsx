@@ -53,6 +53,32 @@ describe("a namespace per project", () => {
     }
   });
 
+  it("a project with no folder gets one of its own; its other folders are in it too", () => {
+    const dir = temp();
+    try {
+      const file = join(dir, "projects.json");
+      const other = join(dir, "docs");
+      mkdirSync(other);
+      const own = addProject(undefined, "Notes Ñ", {
+        file,
+        git: false,
+        base: "ga",
+        folders: [other],
+      });
+      expect(own.path).toBe(join(dir, "projects", "notes-n"));
+      expect(existsSync(own.path)).toBe(true);
+      expect(own.folders).toEqual([other]);
+      expect(loadProjects(file, "ga")[0]?.folders).toEqual([other]);
+      expect(projectAt(join(other), file, "ga")?.name).toBe("Notes Ñ");
+      expect(() => addProject(undefined, undefined, { file })).toThrow(/needs a name/);
+      expect(() =>
+        addProject(undefined, "x", { file, git: false, folders: [join(dir, "missing")] }),
+      ).toThrow(/does not exist/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("a folder inside a project is in it (the deepest); others are outside any", () => {
     const dir = temp();
     try {

@@ -56,6 +56,7 @@ import { checkGrafeno } from "../startup.js";
 import { localRouting } from "../orchestrator/router.js";
 import { AgentSession, type SessionExtensions } from "./session.js";
 import type { Orchestrator, OrchestratorOptions } from "../orchestrator/orchestrator.js";
+import { projectAt, projectsFile } from "../projects.js";
 
 /** What the interface shows about the Grafeno the agent uses. */
 export interface GrafenoInfo {
@@ -146,6 +147,8 @@ export interface AppServices {
     autoModels?: Readonly<Record<string, readonly string[]>>;
     /** The leader of orchestrated runs, `provider/model`; "" for none (AGENT_LEADER). */
     leader?: string;
+    /** The workers of orchestrated runs, `provider/model,provider`; "" for the providers chosen (AGENT_TEAM). */
+    team?: string;
     /** /mode: General Auto, or the provider chosen in /connect (AGENT_MODE). */
     mode?: "auto" | "specific";
     /** The interface's panels: which show and how wide (AGENT_TUI_LAYOUT). */
@@ -357,9 +360,17 @@ export function realServices(version: string): AppServices {
       // External MCP servers and plugins: their tools join the agent's; one not reached is said.
       const extensions = await connectExtensions(env, version, cwd);
       const tools = [...(extra?.tools ?? []), ...extensions.tools];
+      // A listed project's other folders join its own.
+      // (Only for the real settings or a settings file named, as loadConfig reads projects.)
+      const listed =
+        env === process.env || env.GRAFENO_AGENT_CONFIG !== undefined
+          ? projectAt(cwd, projectsFile(env))
+          : undefined;
+      const folders = listed?.folders ?? [];
       return AgentSession.start({
         config,
         cwd,
+        ...(folders.length > 0 ? { folders } : {}),
         provider: chat,
         ...(tools.length > 0 ? { extraTools: tools } : {}),
         extensions: extensions.session,
@@ -422,6 +433,7 @@ export function realServices(version: string): AppServices {
         permissions?: PermissionMode;
         autoModels?: Readonly<Record<string, readonly string[]>>;
         leader?: string;
+        team?: string;
         mode?: "auto" | "specific";
         layout?: string;
       },
@@ -432,6 +444,10 @@ export function realServices(version: string): AppServices {
       }
       if (choice.leader !== undefined) {
         save({ AGENT_LEADER: choice.leader });
+        return;
+      }
+      if (choice.team !== undefined) {
+        save({ AGENT_TEAM: choice.team });
         return;
       }
       if (choice.autoModels !== undefined) {

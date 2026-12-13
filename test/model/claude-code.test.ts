@@ -96,6 +96,19 @@ describe("ClaudeCodeModel", () => {
     });
   });
 
+  it("streams the text as it is written, and never says it twice", async () => {
+    await withConversation(async (conversation) => {
+      const turn = await collectTurn(conversation.send("stream:Hello there"));
+      const pieces = turn.events.filter((e) => e.type === "text").map((e) => e.text);
+      expect(pieces).toEqual(["Hel", "lo ", "the", "re"]);
+      expect(turn.result.text).toBe("Hello there");
+      const args = JSON.parse(
+        (await collectTurn(conversation.send("args"))).result.text,
+      ) as string[];
+      expect(args).toContain("--include-partial-messages");
+    });
+  });
+
   it("passes the system prompt", async () => {
     await withConversation(
       async (conversation) => {

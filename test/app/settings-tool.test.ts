@@ -14,6 +14,7 @@ const now: SettingsSnapshot = {
   effort: "medium",
   auto_providers: ["codex", "claude-code"],
   leader: "",
+  team: "",
   providers: [
     { id: "codex", state: "available" },
     { id: "claude-code", state: "available" },
@@ -75,11 +76,17 @@ describe("the agent's settings, for a model", () => {
     }
   });
 
-  it("Auto's members are known ones, at least one; the leader is one of them", () => {
+  it("Auto's members are known ones, at least one; the leader and the team are of known providers", () => {
     expect(checkSetting("auto_providers", [], now)).toBe("Auto needs at least one provider.");
     expect(checkSetting("auto_providers", ["codex", "zzz"], now)).toBe("Unknown providers: zzz.");
     expect(checkSetting("auto_providers", ["gemini"], now)).toBeUndefined();
-    expect(checkSetting("leader", "gemini/pro", now)).toContain("must be one of Auto's providers");
+    // A leader from outside Auto (and the team) leads and takes no task.
+    expect(checkSetting("leader", "gemini/pro", now)).toBeUndefined();
+    expect(checkSetting("leader", "zzz/pro", now)).toContain("Unknown provider");
+    expect(checkSetting("team", "codex/terra,gemini", now)).toBeUndefined();
+    expect(checkSetting("team", "", now)).toBeUndefined();
+    expect(checkSetting("team", "zzz/x", now)).toContain("Unknown provider in the team");
+    expect(checkSetting("team", "codex/a b", now)).toContain("Not a model id");
     expect(checkSetting("leader", "codex/terra", now)).toBeUndefined();
     expect(checkSetting("leader", "", now)).toBeUndefined();
     expect(checkSetting("effort", "max", now)).toContain("is not one of codex's efforts");
