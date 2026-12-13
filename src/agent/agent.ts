@@ -41,6 +41,8 @@ export interface AgentOptions {
    * memory knows about it in front.
    */
   readonly prepare?: (message: string) => Promise<string>;
+  /** Told what each model turn spent, with the model the provider said it used. */
+  readonly onUsage?: (usage: Usage, model: string | undefined) => void;
 }
 
 export interface TurnOptions {
@@ -77,6 +79,8 @@ export class Agent {
   #conversation: Conversation | undefined;
   #busy = false;
   #spent: Usage = NO_USAGE;
+  /** The model the provider last said it used. */
+  #model: string | undefined;
   #windows: readonly UsageWindow[] = [];
   #turns = 0;
 
@@ -185,9 +189,15 @@ export class Agent {
     for await (const event of stream) {
       if (event.type === "usage_windows") this.#windows = event.windows;
       else onSeen();
+      if (event.type === "model_info") this.#model = event.model;
       if (event.type === "done") {
         result = event.result;
         this.#spent = add(this.#spent, event.result.usage);
+        try {
+          this.options.onUsage?.(event.result.usage, this.#model);
+        } catch {
+          // Noting what was spent never stops a turn.
+        }
       }
       options.onEvent?.(event);
     }

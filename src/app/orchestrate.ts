@@ -1,3 +1,4 @@
+import { recordUsage } from "../usage-ledger.js";
 import { readAssignee } from "../orchestrator/plan.js";
 import { canonicalProvider, providerEnabled } from "../providers/profiles.js";
 import { deliveryMode } from "../orchestrator/orchestrator.js";
@@ -72,6 +73,9 @@ export async function createOrchestrator(
   const workers = teamOptions(settings) ?? providerOptions(settings);
   return new Orchestrator({
     ...workers,
+    onUsage: (note, usage) => {
+      recordUsage({ ...note, project: project.path ?? cwd, source: "run" }, usage);
+    },
     ...(settings.providerFor ? { providerFor: settings.providerFor } : {}),
     router: routerMode(process.env.AGENT_ROUTER),
     ...(settings.limits ? { limits: settings.limits } : {}),

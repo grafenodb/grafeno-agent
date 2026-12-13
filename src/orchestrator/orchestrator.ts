@@ -1,3 +1,4 @@
+import type { Usage } from "../model/index.js";
 import { riskOf } from "./capability.js";
 import { EXPLORE_SHARE } from "./learned.js";
 import {
@@ -99,6 +100,8 @@ export type Decided =
   | { readonly ok: false; readonly reason: string };
 
 export interface OrchestratorOptions {
+  /** Told what each worker's model turn spent (the usage ledger). */
+  readonly onUsage?: (note: { provider: string; model?: string }, usage: Usage) => void;
   readonly provider: Provider;
   readonly project: Project;
   /** The project's folder (a git repository for isolation). */
@@ -300,6 +303,7 @@ export class Orchestrator {
       },
     );
     this.pool = new WorkerPool({
+      ...(options.onUsage ? { onUsage: options.onUsage } : {}),
       workerTools: (task, worker, context) =>
         coordinationTools(this.coordinator, context.runId, task.id, worker),
       provider: options.provider,

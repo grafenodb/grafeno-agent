@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { get } from "./api.js";
+import { useRemembered } from "./remembered.js";
 
 /** Why a provider cannot answer now. */
 export type ProviderProblem =
@@ -44,7 +45,7 @@ export function useProviderChecks(): {
   /** Lists them again; `fresh` asks each provider again instead of using a recent check. */
   refresh: (fresh?: boolean) => Promise<void>;
 } {
-  const [providers, setProviders] = useState<readonly ProviderEntry[] | undefined>();
+  const [providers, setProviders] = useRemembered<readonly ProviderEntry[]>("providers");
   // Only the latest listing fills in: an older check that answers late is dropped.
   const round = useRef(0);
   const refresh = useCallback(async (fresh = false) => {

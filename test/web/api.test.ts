@@ -809,6 +809,32 @@ describe("the web API", { timeout: 60_000 }, () => {
     expect((await make()).status).toBe(200);
   });
 
+  it("adds up the week's usage from the ledger", async () => {
+    const at = new Date().toISOString();
+    const counted = new WebApi({
+      ...options,
+      usage: () => [
+        {
+          at,
+          provider: "codex",
+          model: "gpt-5",
+          source: "chat",
+          input: 100,
+          output: 20,
+          cacheRead: 0,
+          cacheWrite: 0,
+          reported: true,
+        },
+      ],
+    });
+    const read = await counted.route("GET", "/api/usage", { days: "3" });
+    expect(read.body).toMatchObject({
+      usage: { days: 3, total: { turns: 1, input: 100, output: 20 } },
+    });
+    // Without a ledger: an empty week, not an error.
+    expect((await call("/api/usage")).body).toMatchObject({ usage: { total: { turns: 0 } } });
+  });
+
   it("switches the system's scheduler on and off for the tasks", async () => {
     let installed = false;
     const status = () => ({ supported: true, installed, detail: installed ? "on" : "off" });

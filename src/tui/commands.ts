@@ -58,6 +58,16 @@ export const COMMANDS: readonly Command[] = [
       "Your provider's real usage (a reading of the last minute; /usage refresh asks anew), and this session's",
   },
   { name: "status", description: "Provider, Grafeno, agent, project and model" },
+  {
+    name: "stats",
+    description:
+      "What the agent spent this week: busiest models and projects, tokens, money (/stats 30)",
+  },
+  {
+    name: "schedules",
+    description:
+      "Scheduled tasks: list them; add, on, off, run, delete, install (as grafeno-agent schedules)",
+  },
   { name: "memory", description: "What memory brought back when the session started" },
   { name: "checkpoint", description: "Save where the work stands, in memory" },
   {

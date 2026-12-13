@@ -21,6 +21,7 @@ import { liveness } from "../orchestrator/supervisor.js";
 import { describeReport } from "../orchestrator/telemetry.js";
 import type { ProjectEntry, ProjectLeftovers } from "../projects.js";
 import { isDue, nextOf, type Schedule, type ScheduleStore } from "../schedules.js";
+import { summarizeUsage, type UsageEntry } from "../usage-ledger.js";
 import type { SystemScheduler } from "../app/schedule-system.js";
 import type { Provider } from "../providers/types.js";
 
@@ -116,6 +117,8 @@ export interface WebApiOptions {
   readonly home?: string;
   /** Scheduled tasks: kept here, run by `tick` (the server calls it every half minute). */
   readonly schedules?: ScheduleStore;
+  /** The usage ledger's lines (what each turn spent), for the dashboard. */
+  readonly usage?: (since: Date) => readonly UsageEntry[];
   /** The system's scheduler (Task Scheduler), to run them with the server off. */
   readonly system?: SystemScheduler;
   /**
@@ -730,6 +733,22 @@ export class WebApi {
     }
   }
 
+  /** Runs one task now and says how it went (the command line's `schedules run`). */
+  async runScheduleNow(id: string): Promise<string> {
+    const store = this.#options.schedules;
+    const schedule = store?.get(id);
+    if (!store || !schedule) return "No such scheduled task.";
+    const release = store.lock();
+    if (!release) return "Scheduled tasks are running elsewhere: wait for them.";
+    try {
+      await this.#runSchedule(schedule, new Date());
+    } finally {
+      release();
+    }
+    const last = store.get(id)?.last;
+    return last ? `${last.ok ? "Done" : "Failed"}: ${last.text}` : "It did not run.";
+  }
+
   /** Runs the tasks on a timer; returns how to stop. */
   startSchedules(every = 30_000): () => void {
     const timer = setInterval(() => {
@@ -763,6 +782,7 @@ export class WebApi {
     try {
       session = await this.#options.session(schedule.project ?? this.#options.home);
       session.approve = () => false;
+      session.usageSource = "schedule";
       if (schedule.provider) {
         const provider = this.#options.mode?.providerFor?.(schedule.provider);
         if (!provider) throw new Error(`${schedule.provider} is switched off or not ready.`);
@@ -841,6 +861,13 @@ export class WebApi {
           return ok({ written: true });
         }
         break;
+      case "usage": {
+        if (!reading || b) break;
+        const asked = Number(typeof body.days === "string" ? body.days : "7");
+        const days = Number.isInteger(asked) && asked >= 1 && asked <= 90 ? asked : 7;
+        const since = new Date(Date.now() - (days + 1) * 24 * 3600_000);
+        return ok({ usage: summarizeUsage(this.#options.usage?.(since) ?? [], { days }) });
+      }
       case "schedules": {
         const store = this.#options.schedules;
         if (!store) break;

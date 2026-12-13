@@ -1,3 +1,4 @@
+import { recordUsage, type UsageSource } from "../usage-ledger.js";
 import {
   sandboxManager,
   withSpawner,
@@ -297,6 +298,9 @@ export class AgentSession {
   get conversation(): SavedSession {
     return this.#record;
   }
+
+  /** What its turns count as in the usage ledger: a chat, or a scheduled task. */
+  usageSource: UsageSource = "chat";
 
   get usage(): Usage {
     const now = this.#agent?.usage ?? NO_USAGE;
@@ -628,6 +632,17 @@ export class AgentSession {
       ),
       // Long work goes on by itself past the step limit, up to ~10 rounds of 40 steps.
       limits: { maxSteps: CHAT_STEPS, continueRounds: CHAT_CONTINUE_ROUNDS },
+      onUsage: (usage, used) => {
+        recordUsage(
+          {
+            provider: this.provider.id,
+            model: used ?? this.model,
+            project: this.workspace.root,
+            source: this.usageSource,
+          },
+          usage,
+        );
+      },
       prepare: async (message) => {
         const prepared = await this.memory.beforeTurn(message);
         this.#onMemory?.(this.memory.lastRecall);

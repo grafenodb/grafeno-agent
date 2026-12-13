@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { get, post } from "./api.js";
+import { useRemembered } from "./remembered.js";
 import { CrewPicker, useSavedCrew, type Crew } from "./Team.js";
 
 /** A run as `GET /api/runs` lists it. */
@@ -70,7 +71,7 @@ export function Runs(props: {
   request?: Orchestrate | undefined;
 }) {
   const { tick, act, request } = props;
-  const [runs, setRuns] = useState<readonly RunRow[] | undefined>();
+  const [runs, setRuns] = useRemembered<readonly RunRow[]>("runs.list");
   const [selected, setSelected] = useState<string | undefined>();
   const [detail, setDetail] = useState<RunDetail | undefined>();
 

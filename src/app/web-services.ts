@@ -13,6 +13,7 @@ import { loadConfig } from "../config.js";
 import { readEngrams, readGraph } from "./memory-graph.js";
 import { ScheduleStore } from "../schedules.js";
 import { systemScheduler } from "./schedule-system.js";
+import { readUsage } from "../usage-ledger.js";
 import { addProject, loadProjects, removeProject, setProjectFolders } from "../projects.js";
 import {
   clearLeftoversEverywhere,
@@ -36,6 +37,7 @@ export function realWebApi(version: string, options: { timer?: boolean } = {}): 
     home: conversationsHome(),
     schedules: new ScheduleStore(),
     system: systemScheduler(),
+    usage: (since) => readUsage({ since }),
     orchestrator: (settings, extra, cwd) =>
       createOrchestrator({ ...settings, ...(cwd ? { cwd } : {}) }, extra),
     describePlan,

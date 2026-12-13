@@ -15,6 +15,8 @@ export default defineConfig({
       AGENT_SKILLS_HOME: fileURLToPath(new URL("test/fixtures/no-home", import.meta.url)),
       // No sandboxes in the developer's data folder: the sandbox's own tests make theirs.
       AGENT_SANDBOX: "off",
+      // No turn a test makes lands in the developer's usage ledger.
+      AGENT_USAGE_FILE: "off",
     },
   },
 });

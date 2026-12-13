@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { get } from "./api.js";
+import { useRemembered } from "./remembered.js";
+import { UsageStats } from "./UsageStats.js";
 import type { ServerState } from "./conversation.js";
 import { PROBLEM_LABELS, useProviderChecks } from "./provider-checks.js";
 
@@ -35,9 +37,11 @@ export function Dashboard(props: {
 }) {
   const { state } = props;
   const { providers } = useProviderChecks();
-  const [conversations, setConversations] = useState<readonly Conversation[]>();
-  const [projects, setProjects] = useState<readonly Project[]>();
-  const [runs, setRuns] = useState<readonly RunRow[]>();
+  const [conversations, setConversations] = useRemembered<readonly Conversation[]>(
+    `home.conversations:${state.path ?? ""}`,
+  );
+  const [projects, setProjects] = useRemembered<readonly Project[]>("home.projects");
+  const [runs, setRuns] = useRemembered<readonly RunRow[]>("runs.list");
 
   useEffect(() => {
     void get<{ sessions: Conversation[] }>("/api/sessions").then(
@@ -195,6 +199,14 @@ export function Dashboard(props: {
           </button>
         </article>
       </div>
+      <UsageStats
+        providerName={(id) => providers?.find((p) => p.id === id)?.name ?? id}
+        projectName={(folder) =>
+          projects?.find((p) => p.path === folder)?.name ??
+          folder.split(/[\\/]/).filter(Boolean).at(-1) ??
+          folder
+        }
+      />
     </section>
   );
 }

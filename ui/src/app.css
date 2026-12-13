@@ -2132,45 +2132,106 @@ button.brand:hover {
   margin: 0;
 }
 
-/* Provider cards: one size, the same parts in the same places. */
-.provider-list {
-  grid-auto-rows: 1fr;
-  align-items: stretch;
+/* Providers: a list, one row each. Its parts keep their places, so a
+   switch, a check that answers or an opened list of models does not move
+   the rows around it. */
+.providers .provider-list {
+  display: block;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
 }
 
-.provider {
-  display: flex;
-  flex-direction: column;
+.providers .provider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 1rem;
+  row-gap: 0.45rem;
+  align-items: center;
+  margin: 0;
+  padding: 0.75rem 0.95rem;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.providers .provider + .provider {
+  border-top: 1px solid var(--line);
+}
+
+.providers .provider.off .provider-main {
+  opacity: 0.6;
+}
+
+.provider-main {
   min-width: 0;
 }
 
-.provider > p.muted:first-of-type {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+.providers .provider-title {
+  justify-content: flex-start;
+}
+
+.providers .provider-title h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.provider-detail {
+  margin: 0.2rem 0 0;
+  white-space: nowrap;
   overflow: hidden;
-  min-height: 2.8em;
-  margin-block: 0.4rem 0;
+  text-overflow: ellipsis;
+  font-size: 0.9em;
 }
 
-.provider-controls {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
-  align-items: stretch;
+.providers .provider-controls {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+  margin: 0;
 }
 
-.provider-controls .switch-line,
-.provider-controls button {
-  min-height: 2.3rem;
+.providers .provider-controls .switch-line {
+  white-space: nowrap;
+  min-height: 2.2rem;
 }
 
-.provider .usage {
-  margin-top: auto;
+.providers .provider-controls button {
+  min-height: 2.2rem;
+  white-space: nowrap;
 }
 
-.provider .model-switches {
+.providers .provider .usage,
+.providers .provider .provider-models {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.providers .provider .usage p {
+  margin: 0.2rem 0;
+}
+
+.providers .provider .model-switches {
   max-height: 10rem;
   overflow-y: auto;
+}
+
+@media (max-width: 44rem) {
+  .providers .provider {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .providers .provider-controls {
+    flex-wrap: wrap;
+  }
+
+  .limit label {
+    grid-template-columns: minmax(0, 1fr) 6rem 3rem;
+  }
 }
 
 /* The new project's folders, and the folder picker. */
@@ -2592,4 +2653,116 @@ button.brand:hover {
   margin: 0.3rem 0 0;
   font-size: 0.9em;
   overflow-wrap: anywhere;
+}
+
+.providers .provider .usage .limit {
+  max-width: 40rem;
+}
+
+/* The week's usage on the home page. */
+.usage-card {
+  margin-top: 1rem;
+}
+
+.usage-totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.6rem;
+  margin: 0;
+}
+
+.usage-totals div {
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+.usage-totals dt {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.usage-totals dd {
+  margin: 0.15rem 0 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+.usage-days {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  align-items: end;
+  gap: 4px;
+  height: 3.2rem;
+  margin-top: 0.3rem;
+}
+
+.usage-days > span {
+  display: flex;
+  align-items: flex-end;
+  height: 100%;
+  background: var(--raised);
+  border-radius: 3px;
+}
+
+.usage-days > span > span {
+  display: block;
+  width: 100%;
+  min-height: 2px;
+  background: var(--brand);
+  border-radius: 3px;
+}
+
+.usage-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  gap: 1rem;
+}
+
+.usage-columns h4 {
+  margin: 0.4rem 0;
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+
+.usage-bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.usage-bars li {
+  display: grid;
+  grid-template-columns: minmax(0, 12rem) minmax(3rem, 1fr) auto;
+  gap: 0.5rem;
+  align-items: center;
+  font-size: 0.88em;
+}
+
+.usage-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-bar {
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--raised);
+  overflow: hidden;
+}
+
+.usage-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--brand);
+}
+
+.usage-value {
+  color: var(--muted);
+  white-space: nowrap;
 }

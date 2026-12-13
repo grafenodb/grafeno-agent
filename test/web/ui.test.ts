@@ -240,6 +240,32 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     let models: Record<string, string[]> = {};
     api = new WebApi({
       schedules: new ScheduleStore(join(dir, "schedules.json")),
+      // A week as the ledger keeps it: two agents, one of them without token counts.
+      usage: () => [
+        {
+          at: new Date().toISOString(),
+          provider: "fake",
+          model: "fake-large",
+          project: repo,
+          source: "chat",
+          input: 12_000,
+          output: 3_000,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cost: 0.42,
+          reported: true,
+        },
+        {
+          at: new Date().toISOString(),
+          provider: "acp",
+          source: "run",
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          reported: false,
+        },
+      ],
       session: () =>
         AgentSession.start({
           config,
@@ -618,6 +644,20 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     await expect
       .poll(() => page.locator(".card .big").first().textContent())
       .toMatch(/^1 ready of 1/);
+    // The week: totals, the busiest model and project, and turns without counts.
+    const week = page.getByRole("article", { name: "This week" });
+    await week.getByText("Billed per token").waitFor();
+    expect(await week.locator(".usage-totals dd").allTextContents()).toEqual([
+      "2",
+      "12.0k",
+      "3.0k",
+      "$0.4200",
+    ]);
+    const models = week.getByRole("list", { name: "Models most used" });
+    expect(await models.getByRole("listitem").first().textContent()).toMatch(
+      /fake-large15\.0k tokens · \$0\.4200/,
+    );
+    await week.getByText("1 turn came from agents that do not report tokens").waitFor();
     await page.getByRole("main").getByRole("button", { name: "New conversation" }).click();
     await page.getByRole("dialog", { name: "New conversation" }).waitFor();
   });
@@ -969,9 +1009,11 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     expect(await toggle.isChecked()).toBe(true);
     await toggle.uncheck();
     await page.getByText("fake is switched off.").waitFor();
-    // Not ready any more, it is folded with the others.
-    await page.getByText("Not ready here (1)").click();
+    // Switched off, it stays where it was in the list: nothing jumps under the pointer.
     await expect.poll(() => toggle.isChecked()).toBe(false);
+    expect(await page.getByRole("list", { name: "Providers" }).getByRole("listitem").count()).toBe(
+      1,
+    );
     expect(await page.locator(".provider .badge").first().textContent()).toBe("not ready");
   });
 

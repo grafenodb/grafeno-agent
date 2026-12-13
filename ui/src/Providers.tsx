@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { get, post } from "./api.js";
+import { useRemembered } from "./remembered.js";
 import { PROBLEM_LABELS, useProviderChecks, type ProviderEntry } from "./provider-checks.js";
 
 type Provider = ProviderEntry;
@@ -38,20 +39,20 @@ export function Providers(props: {
   // The switch moves at once; the next listing replaces it.
   const providers = shown ?? checks.providers;
   const setProviders = setShown;
-  const [session, setSession] = useState<Session | undefined>();
-  const [mode, setMode] = useState<Mode | undefined>();
+  const [session, setSession] = useRemembered<Session>("providers.session");
+  const [mode, setMode] = useRemembered<Mode>("providers.mode");
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
 
   const recheck = checks.refresh;
   const refresh = useCallback(
     async (fresh = false) => {
-      setShown(undefined);
       const [state, chosenMode] = await Promise.all([
         get<Session>("/api/state"),
         get<Mode>("/api/mode").catch(() => undefined),
         recheck(fresh),
       ]);
+      setShown(undefined);
       setSession(state);
       setMode(chosenMode);
     },
@@ -85,9 +86,20 @@ export function Providers(props: {
   const filtered =
     providers?.filter((p) => `${p.name} ${p.id} ${p.detail ?? ""}`.toLowerCase().includes(term)) ??
     [];
-  // Ready, or still being asked (switched on): shown first; the others folded.
-  const ready = filtered.filter((p) => p.ready === true || (p.enabled && p.ready === undefined));
-  const others = filtered.filter((p) => !ready.includes(p));
+  // Ready ones first, the others folded. Where each goes is decided once,
+  // when it is first known (switched off, ready or not); switching one
+  // afterwards does not move it, so the list does not jump under the
+  // pointer. Refresh sorts them again.
+  const groups = useRef(new Map<string, "ready" | "other">());
+  for (const p of providers ?? []) {
+    if (groups.current.has(p.id)) continue;
+    if (!p.enabled || p.ready === false) groups.current.set(p.id, "other");
+    else if (p.ready) groups.current.set(p.id, "ready");
+  }
+  const ready = filtered.filter((p) => groups.current.get(p.id) !== "other");
+  const others = filtered.filter((p) => groups.current.get(p.id) === "other");
+  // The folded part stays as the person left it; a search opens it while it lasts.
+  const [othersOpen, setOthersOpen] = useState(false);
 
   return (
     <section className="providers" aria-labelledby="providers-heading">
@@ -100,6 +112,7 @@ export function Providers(props: {
           <button
             type="button"
             onClick={() => {
+              groups.current.clear();
               void act(() => refresh(true));
             }}
           >
@@ -119,27 +132,27 @@ export function Providers(props: {
             }}
           />
         </label>
-        {mode && (
-          <label className="switch-line">
-            <span>Auto mode</span>
-            <input
-              type="checkbox"
-              role="switch"
-              checked={mode.auto}
-              onChange={(e) => {
-                setMode({ ...mode, auto: e.target.checked });
-                change("/api/mode", { auto: e.target.checked });
-              }}
-            />
-          </label>
-        )}
+        <label className="switch-line">
+          <span>Auto mode</span>
+          <input
+            type="checkbox"
+            role="switch"
+            disabled={!mode}
+            checked={mode?.auto ?? false}
+            onChange={(e) => {
+              if (!mode) return;
+              setMode({ ...mode, auto: e.target.checked });
+              change("/api/mode", { auto: e.target.checked });
+            }}
+          />
+        </label>
       </div>
       <p className="status" role="status">
         {providers === undefined ? "Listing the providers…" : message}
       </p>
-      <div className="provider-list">
+      <ul className="provider-list" aria-label="Providers">
         {ready.map((provider) => (
-          <ProviderCard
+          <ProviderRow
             key={provider.id}
             provider={provider}
             toggle={toggle}
@@ -149,13 +162,19 @@ export function Providers(props: {
             setMessage={setMessage}
           />
         ))}
-      </div>
+      </ul>
       {others.length > 0 && (
-        <details className="others" open={term ? true : undefined}>
+        <details
+          className="others"
+          open={term ? true : othersOpen}
+          onToggle={(e) => {
+            if (!term) setOthersOpen(e.currentTarget.open);
+          }}
+        >
           <summary>Not ready here ({others.length})</summary>
-          <div className="provider-list">
+          <ul className="provider-list" aria-label="Providers not ready here">
             {others.map((provider) => (
-              <ProviderCard
+              <ProviderRow
                 key={provider.id}
                 provider={provider}
                 toggle={toggle}
@@ -165,7 +184,7 @@ export function Providers(props: {
                 setMessage={setMessage}
               />
             ))}
-          </div>
+          </ul>
         </details>
       )}
       {providers && filtered.length === 0 && (
@@ -175,7 +194,8 @@ export function Providers(props: {
   );
 }
 
-function ProviderCard(props: {
+/** One provider in the list: name and state on the left, its switches on the right. */
+function ProviderRow(props: {
   provider: Provider;
   toggle: (id: string, enabled: boolean) => void;
   mode: Mode | undefined;
@@ -199,30 +219,35 @@ function ProviderCard(props: {
   }, [member, provider.id]);
   const selected = mode?.models[provider.id];
   return (
-    <article key={provider.id} className="provider" aria-labelledby={`p-${provider.id}`}>
-      <div className="provider-title">
-        <h3 id={`p-${provider.id}`}>{provider.name}</h3>
-        {provider.ready === undefined ? (
-          <span className="badge" aria-live="polite">
-            checking…
-          </span>
-        ) : (
-          <span
-            className={`badge ${provider.ready && provider.problem !== "quota" ? "completed" : "failed"}`}
-          >
-            {provider.problem
-              ? PROBLEM_LABELS[provider.problem]
-              : provider.ready
-                ? "ready"
-                : "not ready"}
-          </span>
-        )}
+    <li
+      className={`provider${provider.enabled ? "" : " off"}`}
+      aria-labelledby={`p-${provider.id}`}
+    >
+      <div className="provider-main">
+        <div className="provider-title">
+          <h3 id={`p-${provider.id}`}>{provider.name}</h3>
+          {provider.ready === undefined ? (
+            <span className="badge" aria-live="polite">
+              checking…
+            </span>
+          ) : (
+            <span
+              className={`badge ${provider.ready && provider.problem !== "quota" ? "completed" : "failed"}`}
+            >
+              {provider.problem
+                ? PROBLEM_LABELS[provider.problem]
+                : provider.ready
+                  ? "ready"
+                  : "not ready"}
+            </span>
+          )}
+        </div>
+        <p className="muted provider-detail" title={provider.detail}>
+          {provider.ready === undefined
+            ? "Asking whether it is installed, signed in and has room…"
+            : provider.detail}
+        </p>
       </div>
-      <p className="muted" title={provider.detail}>
-        {provider.ready === undefined
-          ? "Asking whether it is installed, signed in and has room…"
-          : provider.detail}
-      </p>
       <div className="provider-controls">
         <label className="switch-line">
           <span>Switched on</span>
@@ -321,8 +346,8 @@ function ProviderCard(props: {
           <p className="muted">As the provider reports it, {ago(provider.usage.at)}.</p>
         </div>
       ) : (
-        provider.ready && <p className="muted">The provider did not say its usage.</p>
+        provider.ready && <p className="muted usage">The provider did not say its usage.</p>
       )}
-    </article>
+    </li>
   );
 }

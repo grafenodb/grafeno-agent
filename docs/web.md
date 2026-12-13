@@ -197,6 +197,11 @@ starts only when the user says so.
     `POST /api/projects/remove` `{path, conversations?}`: with
     `conversations: true` the project is deleted for good, its memory too.
     `POST /api/projects/folders` `{path, folders}` sets its other folders.
+  - **Usage:** `GET /api/usage?days=N` (1 to 90, default 7) adds up the
+    usage ledger: `total`, `byModel`, `byProject`, `byProvider`,
+    `bySource` and `byDay`, each with turns, tokens (`input`, `output`,
+    `cacheRead`, `cacheWrite`), `cost` in US dollars and `unreported`
+    turns (agents that give no token counts).
   - **Scheduled tasks:** `GET /api/schedules` (each with its `next` run
     and how the `last` went), `POST /api/schedules`
     `{name, prompt, when, project?, provider?, changes?}` (`when`: five

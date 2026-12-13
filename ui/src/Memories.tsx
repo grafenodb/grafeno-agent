@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { get } from "./api.js";
+import { useRemembered } from "./remembered.js";
 import type { ServerState } from "./conversation.js";
 import { Memory } from "./Memory.js";
 import type { MemoryGraphData } from "./MemoryGraph.js";
@@ -29,7 +30,7 @@ export function Memories(props: {
   act: (run: () => Promise<unknown>) => Promise<void>;
 }) {
   const { state, act } = props;
-  const [projects, setProjects] = useState<readonly Project[] | undefined>();
+  const [projects, setProjects] = useRemembered<readonly Project[]>("memory.projects");
   const [chosen, setChosen] = useState<Chosen | null>(null);
   const [graph, setGraph] = useState<MemoryGraphData | { error: string } | undefined>();
 

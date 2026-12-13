@@ -183,3 +183,58 @@ describe("Task Scheduler", () => {
     }
   });
 });
+
+describe("scheduled tasks from the command line", () => {
+  it("adds one, switches it off and on, runs it and deletes it, by name", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ga-sched-cli-"));
+    try {
+      const store = new ScheduleStore(join(dir, "schedules.json"));
+      const said: string[] = [];
+      const ran: string[] = [];
+      const options = {
+        say: (line: string) => said.push(line),
+        store,
+        system: cronAdvice,
+        runDue: () => Promise.resolve(),
+        runOne: (id: string) => {
+          ran.push(id);
+          return Promise.resolve("Done: ok");
+        },
+        cwd: dir,
+      };
+      expect(
+        await schedulesCommand(
+          [
+            "add",
+            "--name",
+            "Nightly tests",
+            "--when",
+            "0 3 * * *",
+            "--prompt",
+            "Run tests",
+            "--here",
+          ],
+          options,
+        ),
+      ).toBe(0);
+      expect(store.list()[0]).toMatchObject({
+        name: "Nightly tests",
+        project: dir,
+        changes: false,
+      });
+      expect(await schedulesCommand(["off", "nightly", "tests"], options)).toBe(0);
+      expect(store.list()[0]?.enabled).toBe(false);
+      expect(await schedulesCommand(["on", "Nightly tests"], options)).toBe(0);
+      expect(store.list()[0]?.enabled).toBe(true);
+      expect(await schedulesCommand(["run", "Nightly tests"], options)).toBe(0);
+      expect(ran).toHaveLength(1);
+      expect(said.at(-1)).toBe("Done: ok");
+      expect(await schedulesCommand(["delete", "nope"], options)).toBe(1);
+      expect(await schedulesCommand(["delete", "Nightly tests"], options)).toBe(0);
+      expect(store.list()).toEqual([]);
+      expect(await schedulesCommand(["add", "--name", "x"], options)).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

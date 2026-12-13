@@ -74,6 +74,8 @@ interface ChatResponse {
     prompt_tokens?: number;
     completion_tokens?: number;
     prompt_tokens_details?: { cached_tokens?: number };
+    /** What it cost, in US dollars: OpenRouter says it. */
+    cost?: number;
   };
   /** Some APIs (OpenRouter) report an error with HTTP 200. */
   error?: { code?: number; message?: string };
@@ -134,6 +136,9 @@ class ChatConversation implements Conversation {
           outputTokens: usage.outputTokens + (answer.usage?.completion_tokens ?? 0),
           cacheReadTokens: usage.cacheReadTokens + cached,
           cacheWriteTokens: 0,
+          ...(typeof answer.usage?.cost === "number" || usage.costUsd !== undefined
+            ? { costUsd: (usage.costUsd ?? 0) + (answer.usage?.cost ?? 0) }
+            : {}),
         };
         if (answer.model) yield { type: "model_info", model: answer.model };
         if (answer.usage?.prompt_tokens)

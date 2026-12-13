@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { get, post } from "./api.js";
+import { useRemembered } from "./remembered.js";
 
 /** A scheduled task as the server lists it. */
 interface Schedule {
@@ -76,11 +77,13 @@ export function Schedules(props: {
   open: (project: string | null, conversation: string) => void;
 }) {
   const { act } = props;
-  const [list, setList] = useState<readonly Schedule[] | undefined>();
-  const [projects, setProjects] = useState<readonly Project[]>([]);
-  const [providers, setProviders] = useState<readonly ProviderRow[]>([]);
+  const [list, setList] = useRemembered<readonly Schedule[]>("schedules.list");
+  const [projectList, setProjects] = useRemembered<readonly Project[]>("schedules.projects");
+  const [providerList, setProviders] = useRemembered<readonly ProviderRow[]>("schedules.providers");
+  const projects = projectList ?? [];
+  const providers = providerList ?? [];
   const [making, setMaking] = useState(false);
-  const [system, setSystem] = useState<SystemStatus | undefined>();
+  const [system, setSystem] = useRemembered<SystemStatus>("schedules.system");
 
   const load = useCallback(async () => {
     const read = await get<{ schedules: Schedule[] }>("/api/schedules");
@@ -139,34 +142,6 @@ export function Schedules(props: {
           New task
         </button>
       </div>
-      {system && (
-        <div className="schedule-system" aria-label="With the server off">
-          {system.supported ? (
-            <label className="switch-line">
-              <span>
-                <strong>Also with the web server off</strong>
-                <span className="muted"> · Windows Task Scheduler</span>
-              </span>
-              <input
-                type="checkbox"
-                role="switch"
-                aria-label="Run them with Task Scheduler"
-                checked={system.installed}
-                onChange={(e) => {
-                  const installed = e.target.checked;
-                  void act(async () => {
-                    const read = await post<{ system: SystemStatus }>("/api/schedules/system", {
-                      installed,
-                    });
-                    setSystem(read.system);
-                  });
-                }}
-              />
-            </label>
-          ) : null}
-          <p className="muted">{system.detail}</p>
-        </div>
-      )}
       {making && (
         <ScheduleForm
           projects={projects}
@@ -277,6 +252,34 @@ export function Schedules(props: {
             </li>
           ))}
         </ul>
+      )}
+      {system && (
+        <div className="schedule-system" aria-label="With the server off">
+          {system.supported ? (
+            <label className="switch-line">
+              <span>
+                <strong>Also with the web server off</strong>
+                <span className="muted"> · Windows Task Scheduler</span>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Run them with Task Scheduler"
+                checked={system.installed}
+                onChange={(e) => {
+                  const installed = e.target.checked;
+                  void act(async () => {
+                    const read = await post<{ system: SystemStatus }>("/api/schedules/system", {
+                      installed,
+                    });
+                    setSystem(read.system);
+                  });
+                }}
+              />
+            </label>
+          ) : null}
+          <p className="muted">{system.detail}</p>
+        </div>
       )}
     </section>
   );

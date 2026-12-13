@@ -1,3 +1,9 @@
+import { spawn } from "node:child_process";
+import { statsCommand } from "../app/stats-command.js";
+import { schedulesCommand } from "../app/schedules-command.js";
+import { runDueCommand, systemScheduler } from "../app/schedule-system.js";
+import type { StdinWriter } from "../agent/tools.js";
+import { screenText } from "../tools/terminal.js";
 import { Box, measureElement, Text, useApp, useStdin, useWindowSize, type DOMElement } from "ink";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { readEnvironment, type Environment } from "../app/environment.js";
@@ -276,7 +282,12 @@ interface LiveTool {
   readonly action?: Action;
   readonly id: string;
   readonly label: string;
+  /** A command's last lines, as it prints them. */
+  readonly tail?: readonly string[];
 }
+
+/** Lines of a running command shown under it. */
+const TAIL_LINES = 6;
 
 /**
  * The interface, clickable: what a command or a key does, a click on the
@@ -399,6 +410,9 @@ function AppBody({
   const [busy, setBusy] = useState<string | undefined>(undefined);
   const [live, setLive] = useState("");
   const [tools, setTools] = useState<LiveTool[]>([]);
+  /** The input of the command running now, when it reads one: the prompt writes to it. */
+  const commandInput = useRef<StdinWriter | undefined>(undefined);
+  const [commandWaits, setCommandWaits] = useState(false);
   // Permission requests wait in turn: several sub-agents may ask at once, and
   // each one must be answered, never replaced by the next.
   const [approvals, setApprovals] = useState<readonly Approval[]>([]);
@@ -826,6 +840,33 @@ function AppBody({
         buffer = "";
         setLive("");
       };
+      // Commands show their output as it comes, and take what is typed.
+      const outputs = new Map<string, string>();
+      const paints = new Map<string, ReturnType<typeof setTimeout>>();
+      active.live = (call) => {
+        if (call.name !== "run_command") return undefined;
+        return {
+          output: (chunk) => {
+            outputs.set(call.id, (outputs.get(call.id) ?? "") + chunk);
+            if (paints.has(call.id)) return;
+            paints.set(
+              call.id,
+              setTimeout(() => {
+                paints.delete(call.id);
+                const tail = screenText(outputs.get(call.id) ?? "")
+                  .split("\n")
+                  .filter((l) => l.trim() !== "")
+                  .slice(-TAIL_LINES);
+                setTools((current) => current.map((t) => (t.id === call.id ? { ...t, tail } : t)));
+              }, LIVE_MS),
+            );
+          },
+          stdin: (writer) => {
+            commandInput.current = writer;
+            setCommandWaits(writer !== undefined);
+          },
+        };
+      };
       try {
         const answering = active.provider.id;
         const turn = await active.send(text, {
@@ -860,6 +901,9 @@ function AppBody({
               }
               case "tool_result": {
                 setTools((current) => current.filter((t) => t.id !== event.callId));
+                const painting = paints.get(event.callId);
+                if (painting) clearTimeout(painting);
+                outputs.delete(event.callId);
                 const first = event.outcome.content.split("\n", 1)[0] ?? "";
                 const call = calls.get(event.callId);
                 const failed = event.outcome.isError === true;
@@ -925,6 +969,10 @@ function AppBody({
         notice(message, /^Cancel/.test(message) ? "warning" : "error");
       } finally {
         abort.current = undefined;
+        active.live = undefined;
+        for (const painting of paints.values()) clearTimeout(painting);
+        commandInput.current = undefined;
+        setCommandWaits(false);
         setTools([]);
         setBusy(undefined);
         setTick((t) => t + 1);
@@ -1211,6 +1259,18 @@ function AppBody({
   /** What a line typed in the box does. */
   const submit = useCallback(
     async (line: string) => {
+      // While a command reads its input, what is typed goes to it.
+      const input = commandInput.current;
+      if (busy !== undefined && input) {
+        if (line.trim() === "/end") {
+          input.end();
+          notice("The command's input is closed.", "info");
+        } else {
+          input.write(`${line}\n`);
+          push({ kind: "user", text: `→ ${line}` });
+        }
+        return;
+      }
       const text = line.trim();
       if (text === "") return;
       setSent((current) => [...current.filter((s) => s !== text), text].slice(-100));
@@ -1540,6 +1600,42 @@ function AppBody({
           });
           break;
         }
+        case "stats": {
+          const asked = command.args === "" ? 7 : Number(command.args);
+          const lines: string[] = [];
+          statsCommand(["--days", String(asked)], {
+            say: (line) => {
+              lines.push(line);
+            },
+          });
+          push({ kind: "block", title: "Stats", lines });
+          break;
+        }
+        case "schedules": {
+          const lines: string[] = [];
+          await schedulesCommand(command.args === "" ? [] : command.args.split(/\s+/), {
+            say: (line) => {
+              lines.push(line);
+            },
+            system: systemScheduler,
+            runDue: () => Promise.resolve(),
+            cwd: active.workspace.root,
+            // In a process of its own: this window goes on while it works.
+            runOne: (id) => {
+              const [node, cli] = runDueCommand();
+              spawn(node, [cli, "schedules", "run", id], {
+                detached: true,
+                stdio: "ignore",
+                windowsHide: true,
+              }).unref();
+              return Promise.resolve(
+                "Started in the background; /schedules shows how it went when it ends.",
+              );
+            },
+          });
+          push({ kind: "block", title: "Scheduled tasks", lines });
+          break;
+        }
         case "mcp": {
           const servers = active.extensions?.mcp ?? [];
           const grafeno = active.grafenoMcp;
@@ -1777,6 +1873,7 @@ function AppBody({
       auto,
       autoIds,
       agents,
+      busy,
     ],
   );
 
@@ -2716,16 +2813,24 @@ function AppBody({
                   <Markdown text={live} />
                 </Box>
               )}
-              {tools.map((tool) =>
-                tool.action ? (
-                  <ActionLine key={tool.id} action={tool.action} state="running" />
-                ) : (
-                  <Box key={tool.id} paddingLeft={2}>
-                    <Spinner />
-                    <Text color={theme.accent}> {tool.label}</Text>
-                  </Box>
-                ),
-              )}
+              {tools.map((tool) => (
+                <Box key={tool.id} flexDirection="column">
+                  {tool.action ? (
+                    <ActionLine action={tool.action} state="running" />
+                  ) : (
+                    <Box paddingLeft={2}>
+                      <Spinner />
+                      <Text color={theme.accent}> {tool.label}</Text>
+                    </Box>
+                  )}
+                  {tool.tail?.map((line, i) => (
+                    <Text key={i} dimColor wrap="truncate-end">
+                      {"      │ "}
+                      {line}
+                    </Text>
+                  ))}
+                </Box>
+              ))}
               {watched && (
                 <RunView
                   runId={watched.runId}
@@ -3634,7 +3739,7 @@ function AppBody({
             <Prompt
               layer="base"
               active={phase !== "starting" && region === "main"}
-              canSubmit={busy === undefined}
+              canSubmit={busy === undefined || commandWaits}
               onHeld={() => {
                 notice(
                   "The agent is still answering: what you typed stays here; enter sends it once it is done (esc stops it).",
@@ -3646,11 +3751,13 @@ function AppBody({
               placeholder={
                 phase === "starting"
                   ? "Connecting…"
-                  : busy !== undefined
-                    ? "Working… type ahead, esc to interrupt"
-                    : session
-                      ? "Ask anything · / for commands"
-                      : "Not connected · /palace · /connect"
+                  : busy !== undefined && commandWaits
+                    ? "The command reads its input: type its answer, enter sends it (/end closes it)"
+                    : busy !== undefined
+                      ? "Working… type ahead, esc to interrupt"
+                      : session
+                        ? "Ask anything · / for commands"
+                        : "Not connected · /palace · /connect"
               }
               history={sent}
               onSubmit={(text) => {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { recordUsage } from "./usage-ledger.js";
 import { applyNoColor } from "./tui/colors.js";
 import { TASK_KINDS } from "./orchestrator/plan.js";
 import {
@@ -63,12 +64,14 @@ Commands:
   sessions [delete <id>]
                  The project's conversations; delete one for good (asked first, unless
                  --yes). /resume in the interface does the same (d, or [delete]).
-  projects [add|new|remove]
+  projects [add|new|remove|folders]
                  Your projects (a name and a folder each): /projects in the interface opens
                  one, a session in its folder, with its own conversations, runs and memory
                  (its own namespace in Grafeno, shared by its sessions). remove <name>
                  deletes it: its namespace, conversations and runs (asked first, unless
-                 --yes); never its folder.
+                 --yes); never its folder. folders <name> [folder...] shows or sets the
+                 other folders it works in. add/new over what an earlier project of the
+                 name left asks to go on with it or start afresh (--keep, --fresh).
   plugins [enable|disable] <id>
                  Services the agent works with, as you: github, gitlab. Off until you turn
                  one on; each is checked first, with the service's own documented sign-in
@@ -97,6 +100,10 @@ Commands:
                  Grafeno). Gemini: its tier (free or paid). OpenRouter: free models only
                  (the default) or paid ones. Either may join Auto only if you say so.
                  logout <provider> removes it. Claude and Codex sign in with their own programs.
+  stats [--days N]
+                 What the agent spent in the last N days (default 7): its busiest
+                 models and projects, tokens as each provider reported them, and
+                 the money pay-per-token providers said. The web's home shows the same.
   schedules [run-due | install [--every N] | uninstall | status]
                  The scheduled tasks; install has Windows' Task Scheduler
                  run them (every 5 minutes) also with the web server off.
@@ -323,6 +330,17 @@ async function chat(plain: boolean): Promise<number> {
         system,
         // AGENT_PERMISSIONS decides first; what it leaves to the user is asked here.
         limits: { maxSteps: CHAT_STEPS, continueRounds: CHAT_CONTINUE_ROUNDS },
+        onUsage: (usage, used) => {
+          recordUsage(
+            {
+              provider: config.model,
+              model: used ?? config.claudeModel,
+              project: workspace.root,
+              source: "chat",
+            },
+            usage,
+          );
+        },
         tools: new ToolRegistry(
           [...ownTools, ...memoryTools],
           async (call, tool, decision) => {
@@ -1158,9 +1176,64 @@ async function main(argv: readonly string[]): Promise<number> {
           console.error("Which folder? grafeno-agent projects add <folder> [--name <name>]");
           return 2;
         }
+        // An earlier project of this name or folder left conversations, runs
+        // or memory behind: go on with them, or start afresh (as the web asks).
+        const { leftoversOf, clearLeftoversEverywhere } = await import("./app/project-delete.js");
+        const left = leftoversOf(folder, flag(argv, "--name"));
+        if (left && (left.sessions > 0 || left.runs)) {
+          const what = `${String(left.sessions)} conversation(s)${left.runs ? " and its runs" : ""}, with its memory`;
+          const fresh = argv.includes("--fresh")
+            ? true
+            : argv.includes("--keep")
+              ? false
+              : await confirm(
+                  `An earlier project "${left.name}" left ${what}. Start afresh, deleting them? (no: go on with them)`,
+                );
+          if (fresh) {
+            try {
+              await clearLeftoversEverywhere(left);
+              console.log(`Deleted what "${left.name}" left.`);
+            } catch (error) {
+              console.error(
+                `Could not delete what it left: ${error instanceof Error ? error.message : String(error)}`,
+              );
+              return 1;
+            }
+          } else {
+            console.log(`Going on with ${what}.`);
+          }
+        }
         const entry = addProject(folder, flag(argv, "--name"), { create: sub === "new" });
         console.log(
           `Project ${entry.name}: ${entry.path}. Open a session in it: cd there, then grafeno-agent.`,
+        );
+        return 0;
+      }
+      if (sub === "folders") {
+        const { setProjectFolders } = await import("./projects.js");
+        const name = argv[2] ?? "";
+        const project = loadProjects().find((p) => p.name.toLowerCase() === name.toLowerCase());
+        if (!project) {
+          console.error(
+            `No project is named ${name}: grafeno-agent projects folders <name> [folder...]`,
+          );
+          return 2;
+        }
+        const folders = argv.slice(3);
+        if (folders.length === 0) {
+          const now = project.folders ?? [];
+          console.log(
+            now.length === 0
+              ? `${project.name} works only in ${project.path}.`
+              : `${project.name} works in ${project.path}, and also:\n${now.map((f) => `  ${f}`).join("\n")}`,
+          );
+          console.log("Change them: grafeno-agent projects folders <name> <folder>... (or --none)");
+          return 0;
+        }
+        const chosen = folders.includes("--none") ? [] : folders;
+        const changed = setProjectFolders(project.name, chosen);
+        console.log(
+          `${changed.name}: ${changed.folders?.length ? `also ${changed.folders.join(", ")}` : "only its own folder"}.`,
         );
         return 0;
       }
@@ -1242,6 +1315,14 @@ async function main(argv: readonly string[]): Promise<number> {
         },
       });
     }
+    case "stats": {
+      const { statsCommand } = await import("./app/stats-command.js");
+      return statsCommand(argv.slice(1), {
+        say: (line) => {
+          console.log(line);
+        },
+      });
+    }
     case "schedules": {
       const { schedulesCommand } = await import("./app/schedules-command.js");
       const { systemScheduler } = await import("./app/schedule-system.js");
@@ -1253,6 +1334,10 @@ async function main(argv: readonly string[]): Promise<number> {
         runDue: async () => {
           const { realWebApi } = await import("./app/web-services.js");
           await realWebApi(version(), { timer: false }).tick();
+        },
+        runOne: async (id) => {
+          const { realWebApi } = await import("./app/web-services.js");
+          return realWebApi(version(), { timer: false }).runScheduleNow(id);
         },
       });
     }

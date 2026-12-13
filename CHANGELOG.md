@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **The week on the home page, and `grafeno-agent stats`.** Each model
+  turn (chats, runs' workers, scheduled tasks) is noted in `usage.jsonl`
+  with its agent, model, project and the tokens the provider reported, and
+  the money when it bills per token (Claude API, OpenRouter). The home page
+  shows the last 7 days: turns, tokens in and out, money billed, the models
+  most used, the projects most worked, each agent's share and a bar a day;
+  `grafeno-agent stats [--days N]` and `/stats` in the terminal say the
+  same. Agents that report no tokens (some ACP ones) are counted as turns,
+  never guessed. `AGENT_USAGE_FILE` moves the file, or `off` keeps none.
+- **Providers as a list.** One row per provider, its switches on the right.
+  Switching one off no longer moves it to the folded part (Refresh sorts
+  them again), the folded part stays open or closed as left when a search
+  is cleared, and opening one's models no longer stretches the others.
+- **Pages without jumps.** Each section shows what it read last at once and
+  the fresh reading replaces it, instead of an empty page filled all at
+  once; the Auto mode switch and the Task Scheduler box no longer push the
+  page when they arrive.
+- **The same in the terminal.** The terminal interface shows a running
+  command's last lines and sends what is typed to a command that reads its
+  input (`/end` closes it); `/stats` and `/schedules` are there too.
+  `grafeno-agent schedules add|on|off|run|delete` manage scheduled tasks
+  as the Scheduled page does, `grafeno-agent projects folders <name>`
+  changes a project's other folders, and `projects add|new` asks whether to
+  go on with what an earlier project of the name left (`--keep`, `--fresh`).
 - **Scheduled tasks with the web server off.** On Windows, a switch on the
   Scheduled page (or `grafeno-agent schedules install`) has Task Scheduler
   run `grafeno-agent schedules run-due` every 5 minutes while you are

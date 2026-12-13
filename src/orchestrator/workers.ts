@@ -209,6 +209,8 @@ export interface WorkerPoolOptions {
   readonly changedFiles?: (workspace: Workspace) => Promise<string[]>;
   /** For tests: the model for a choice, instead of the provider's. */
   readonly makeModel?: (choice: ModelChoice) => Model;
+  /** Told what each worker's model turn spent. */
+  readonly onUsage?: (note: { provider: string; model?: string }, usage: Usage) => void;
   /** Told when workers start and stop. */
   readonly onChange?: (active: readonly ActiveWorker[]) => void;
   /** What each worker does as it works (its text, tool calls and results), for an interface to show. */
@@ -696,6 +698,10 @@ export class WorkerPool implements TaskRunner {
         ...(memory?.prepare
           ? { prepare: (m: string) => memory.prepare?.(m) ?? Promise.resolve(m) }
           : {}),
+        onUsage: (usage, used) => {
+          const model = used ?? choice.model;
+          this.options.onUsage?.({ provider: provider.id, ...(model ? { model } : {}) }, usage);
+        },
       });
 
     const started = Date.now();
