@@ -180,6 +180,7 @@ interface Box {
   readonly scrollHeight: number;
   readonly clientHeight: number;
   readonly clientWidth: number;
+  readonly scrollWidth: number;
 }
 
 let page: Page;
@@ -252,6 +253,38 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     let members: string[] = [];
     let models: Record<string, string[]> = {};
     api = new WebApi({
+      extensions: {
+        list: () =>
+          Promise.resolve({
+            skills: [],
+            skillProblems: [],
+            servers: [],
+            serverProblems: [],
+            plugins: [
+              {
+                id: "github",
+                name: "GitHub",
+                description: "Issues and pull requests.",
+                enabled: true,
+                ready: true,
+                detail: "Signed in.",
+                connect: "gh auth login",
+                terms: [],
+              },
+              {
+                id: "gitlab",
+                name: "GitLab",
+                description: "Issues and merge requests.",
+                enabled: false,
+                ready: false,
+                detail: "glab is not signed in.",
+                connect: "glab auth login",
+                terms: [],
+              },
+            ],
+          }),
+        run: () => Promise.resolve({ code: 0, lines: [] }),
+      },
       schedules: new ScheduleStore(join(dir, "schedules.json")),
       // A week as the ledger keeps it: two agents, one of them without token counts.
       usage: () => [
@@ -953,6 +986,29 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
     await panel.getByText("1 turn · the provider did not say how full the context is.").waitFor();
     await page.getByRole("button", { name: "Hide the side panel" }).click();
     expect(await page.getByRole("complementary", { name: "Environment" }).count()).toBe(0);
+  });
+
+  it("shows the project's folder whole, gives an opened page the keyboard, and names a plugin's switch", async () => {
+    await open();
+    const panel = page.getByRole("complementary", { name: "Environment" });
+    const path = panel.locator(".env-path");
+    expect(await path.textContent()).toBe(repo);
+    expect(await path.evaluate((e) => (e as unknown as Box).clientWidth > 0)).toBe(true);
+    // Broken over lines when it must, never cut.
+    const fits = await path.evaluate((e) => {
+      const b = e as unknown as Box;
+      return b.scrollWidth <= b.clientWidth + 1;
+    });
+    expect(fits).toBe(true);
+    await page.getByRole("button", { name: "Extensions" }).click();
+    await page.getByRole("heading", { name: "Plugins" }).waitFor();
+    // The page has the keyboard: End and PageDown scroll it, not the sidebar.
+    expect(await page.evaluate("document.activeElement?.className")).toBe("page");
+    const gitlab = page.getByRole("switch", { name: "Use GitLab" });
+    expect(await gitlab.isDisabled()).toBe(true);
+    expect(await gitlab.isChecked()).toBe(false);
+    expect(await page.getByRole("switch", { name: "Use GitHub" }).isChecked()).toBe(true);
+    await page.getByText("Connect first").waitFor();
   });
 
   /** The state of a task in the run shown, as its badge says. */

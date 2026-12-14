@@ -446,6 +446,7 @@ in):
 | `local_http` (a server on this computer: localhost)            | GET and HEAD run freely; other methods ask you                |
 | `web_fetch` (a web page, or a PDF on the web)                  | asks you                                                      |
 | `web_search` (with your search service: see below)             | asks you                                                      |
+| `browser_*` (a browser on your screen: see below)              | pages of this computer run freely; any other site asks you    |
 | memory tools (from Grafeno's MCP server)                       | run freely (the memory is the agent's own)                    |
 | plugin tools (GitHub, GitLab: see below)                       | reading runs freely; anything that changes something asks you |
 
@@ -469,6 +470,19 @@ API key (`TAVILY_API_KEY`), or the address of your own SearXNG
 `WEB_SEARCH` chooses. Without one, the agent tells you it cannot search.
 `grafeno-agent check` shows which is in use. It returns titles, addresses
 and snippets; `web_fetch` then reads a page.
+
+**Browser.** For end-to-end checks of a web interface, the model loads
+the `browser` tools (with `load_tools`): it opens a page in your own Edge
+or Chrome, on your screen, and reads it as its accessibility tree (roles,
+names, states), clicks, types, presses keys, hovers and chooses options on
+what that tree names, each marked on the page as it happens (a red pointer
+and a ring). For design, `browser_inspect` measures elements (box, visible,
+enabled, computed font, colors, spacing, overflow), `browser_screenshot`
+shows the model the page, `browser_resize` tries a phone's width; errors the
+page logs come back with each step. Pages on this computer (localhost) are
+free; another site asks you first. `AGENT_BROWSER=off` takes the tools away;
+`AGENT_BROWSER_HEADLESS=1` hides the window; `AGENT_BROWSER_CHANNEL`
+(`msedge`, `chrome`) chooses the browser.
 
 Background processes stop when the agent ends; at most eight run at once.
 Workers of a run (`/orchestrate`) get the same tools except background

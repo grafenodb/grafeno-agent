@@ -158,6 +158,7 @@ export class ToolRegistry implements ToolHost {
   static readonly GROUPS: Readonly<Record<string, string>> = {
     documents: "make Word documents and Excel workbooks",
     memory: "more memory tools",
+    browser: "a browser on the person's screen, to test a web page end to end",
   };
 
   readonly #loaded = new Set<string>();

@@ -290,10 +290,14 @@ export function Extensions(props: { act: (run: () => Promise<unknown>) => Promis
                 </span>
               </div>
               <label className="switch-line">
-                <span>On</span>
+                <span aria-hidden="true">
+                  {p.enabled ? "On" : !p.ready ? "Connect first" : "Off"}
+                </span>
                 <input
                   type="checkbox"
                   role="switch"
+                  aria-label={`Use ${p.name}`}
+                  {...(!p.ready && !p.enabled ? { title: `To connect: ${p.connect}` } : {})}
                   checked={p.enabled}
                   disabled={working !== "" || (!p.ready && !p.enabled)}
                   onChange={(e) => {

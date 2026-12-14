@@ -374,12 +374,12 @@ function Shell(props: {
         </header>
 
         {section === "runs" && (
-          <main className="page">
+          <Page>
             <Runs tick={runTick} act={act} request={orchestrate} />
-          </main>
+          </Page>
         )}
         {section === "schedules" && (
-          <main className="page">
+          <Page>
             <Schedules
               act={act}
               open={(project, conversation) => {
@@ -391,20 +391,20 @@ function Shell(props: {
                 });
               }}
             />
-          </main>
+          </Page>
         )}
         {section === "extensions" && (
-          <main className="page">
+          <Page>
             <Extensions act={act} />
-          </main>
+          </Page>
         )}
         {section === "providers" && (
-          <main className="page">
+          <Page>
             <Providers act={act} reload={reload} />
-          </main>
+          </Page>
         )}
         {section === "home" && (
-          <main className="page">
+          <Page>
             <Dashboard
               state={state}
               newConversation={() => {
@@ -416,12 +416,12 @@ function Shell(props: {
               }}
               open={setSection}
             />
-          </main>
+          </Page>
         )}
         {section === "memory" && (
-          <main className="page">
+          <Page>
             <Memories state={state} act={act} />
-          </main>
+          </Page>
         )}
         {section === "conversation" && (
           <main className="conversation">
@@ -534,6 +534,24 @@ function Shell(props: {
  * person is at its end: scrolling up to read stops it, and coming back to
  * the end (or sending a message) starts it again.
  */
+/**
+ * A page of the interface (Runs, Memory, Extensions…). When it opens, the
+ * keyboard goes to it, so PageDown, End and the arrows scroll it, not the
+ * sidebar whose button opened it; a field the page focuses itself keeps it.
+ */
+function Page(props: { children: ReactNode }) {
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const page = main.current;
+    if (page && !page.contains(document.activeElement)) page.focus({ preventScroll: true });
+  }, []);
+  return (
+    <main ref={main} className="page" tabIndex={-1}>
+      {props.children}
+    </main>
+  );
+}
+
 function End(props: { items: readonly Item[] }) {
   const end = useRef<HTMLLIElement>(null);
   const stuck = useRef(true);
@@ -1711,9 +1729,11 @@ function SidePanel(props: {
           <li>
             <Icon name="computer" /> This computer
           </li>
-          <li title={state.path}>
-            <Icon name="folder" /> {state.home && !state.inProject ? "No project" : state.project}
-            {state.path && <span className="muted"> · {state.path}</span>}
+          <li className="env-project">
+            <span className="env-name">
+              <Icon name="folder" /> {state.home && !state.inProject ? "No project" : state.project}
+            </span>
+            {state.path && <span className="muted env-path">{state.path}</span>}
           </li>
           <li>
             <button type="button" className="side-item" onClick={showMemory}>

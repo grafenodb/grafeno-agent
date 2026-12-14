@@ -607,6 +607,31 @@ button.round {
   text-overflow: ellipsis;
 }
 
+/* The project's folder whole, under its name, broken where it must be. */
+.env li.env-project {
+  display: block;
+  white-space: normal;
+}
+
+.env-name {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.env-path {
+  display: block;
+  padding-left: 1.6rem;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+/* A page takes the keyboard when it opens; it is not a control to outline. */
+.page:focus,
+.page:focus-visible {
+  outline: none;
+}
+
 .env .side-item {
   padding: 0;
 }

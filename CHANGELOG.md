@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **The agent tests web pages in a browser on your screen.** A tool group
+  (`browser`, loaded on demand) opens your Edge or Chrome where you see it:
+  the model reads the page as its accessibility tree, clicks, types and
+  presses keys on what it names (each shown with a red pointer), measures
+  elements and their styles, takes screenshots and resizes the page for
+  design checks, and hears the errors the page logs. Pages on this computer
+  are free; another site asks you first.
+- **Found by the agent testing its own interface:** a page opened from the
+  sidebar takes the keyboard (PageDown and End scroll it, not the
+  sidebar); a plugin's switch is named for the plugin and says "Connect
+  first" when it cannot be turned on; the Environment panel shows the
+  project's whole folder, over two lines if need be.
 - **Scroll up while an answer is written.** The conversation follows a
   reply only while you are at its end: the wheel, a key or the scroll bar
   leaves it where you put it, and coming back to the end follows again.
