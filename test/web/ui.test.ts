@@ -1000,6 +1000,8 @@ describe.skipIf(!browser)("the web interface in a browser", { timeout: 90_000 },
       return b.scrollWidth <= b.clientWidth + 1;
     });
     expect(fits).toBe(true);
+    // It may break after a separator, never inside a folder's name.
+    expect(await path.locator("wbr").count()).toBe(repo.split(/[\\/]/).length - 1);
     await page.getByRole("button", { name: "Extensions" }).click();
     await page.getByRole("heading", { name: "Plugins" }).waitFor();
     // The page has the keyboard: End and PageDown scroll it, not the sidebar.

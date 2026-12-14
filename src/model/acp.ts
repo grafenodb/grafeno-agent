@@ -133,6 +133,11 @@ interface Turn {
   readonly signal: AbortSignal;
   steps: number;
   stepLimitHit: boolean;
+  /**
+   * Something happened since the last words (a tool, a thought, the agent's
+   * own step): its next words are a new paragraph, not glued to the last.
+   */
+  paused: boolean;
 }
 
 class AcpConversation implements Conversation {
@@ -265,6 +270,7 @@ class AcpConversation implements Conversation {
       signal,
       steps: 1,
       stepLimitHit: false,
+      paused: false,
     };
     this.#turn = turn;
     const onAbort = () => {
@@ -340,8 +346,12 @@ class AcpConversation implements Conversation {
         size?: number;
       };
       if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text") {
-        const piece = update.content.text ?? "";
+        let piece = update.content.text ?? "";
         if (piece !== "") {
+          if (turn.paused && text !== "" && !/\s$/.test(text) && !/^\s/.test(piece)) {
+            piece = `\n\n${piece}`;
+          }
+          turn.paused = false;
           text += piece;
           turn.channel.push({ type: "text", text: piece });
         }
@@ -351,6 +361,8 @@ class AcpConversation implements Conversation {
           used: update.used,
           ...(typeof update.size === "number" ? { window: update.size } : {}),
         });
+      } else if (update.sessionUpdate !== undefined) {
+        turn.paused = true;
       }
     }
   }
@@ -366,6 +378,7 @@ class AcpConversation implements Conversation {
       };
     }
     turn.steps++;
+    turn.paused = true;
     const call = { id: `call-${String(++this.#calls)}`, name, input };
     turn.channel.push({ type: "tool_call", call });
     let outcome: ToolOutcome;

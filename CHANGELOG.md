@@ -9,6 +9,13 @@
   elements and their styles, takes screenshots and resizes the page for
   design checks, and hears the errors the page logs. Pages on this computer
   are free; another site asks you first.
+- **More from a fuller run of that test (Grok):** the Context panel speaks
+  of the open conversation only (a new or deleted one no longer shows the
+  last one's turns and context); a project's folder breaks over lines after
+  a separator, not inside a name; Grok's messages around a step of its own
+  are separate paragraphs, not glued; the browser tools' pointer fades and
+  stays out of their screenshots, and a request the page cancels itself is
+  not reported as an error.
 - **Found by the agent testing its own interface:** a page opened from the
   sidebar takes the keyboard (PageDown and End scroll it, not the
   sidebar); a plugin's switch is named for the plugin and says "Connect

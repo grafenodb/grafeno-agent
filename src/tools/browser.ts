@@ -23,6 +23,8 @@ export interface BrowserSettings {
   readonly headless?: boolean;
   /** msedge, chrome or chromium (Playwright's own, if installed). Default: the system's Edge on Windows, else Chrome. */
   readonly channel?: string;
+  /** Marks on the page what is done (a pointer, rings). Default: when shown. */
+  readonly marks?: boolean;
   /** Milliseconds each action is slowed by, so a person can follow it. Default 120 (0 hidden). */
   readonly slowMo?: number;
 }
@@ -58,12 +60,17 @@ const MARK = `(([x, y, w, h, label]) => {
   if (!dot) {
     dot = document.createElement("div");
     dot.id = id;
-    dot.style.cssText = "position:fixed;z-index:2147483647;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(255,70,70,.85);box-shadow:0 0 0 4px rgba(255,70,70,.3);pointer-events:none;transition:left .25s ease,top .25s ease;left:0;top:0";
+    dot.style.cssText = "position:fixed;z-index:2147483647;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;background:rgba(255,70,70,.85);box-shadow:0 0 0 4px rgba(255,70,70,.3);pointer-events:none;transition:left .25s ease,top .25s ease,opacity .4s ease;left:0;top:0";
     document.documentElement.appendChild(dot);
   }
   dot.style.left = (x + w / 2) + "px";
   dot.style.top = (y + h / 2) + "px";
+  // Seen while it acts, then gone: it is not part of the page.
+  dot.style.opacity = "1";
+  clearTimeout(dot.__fade);
+  dot.__fade = setTimeout(() => { dot.style.opacity = "0"; }, 2500);
   const ring = document.createElement("div");
+  ring.setAttribute("data-grafeno-agent-ring", "");
   ring.style.cssText = "position:fixed;z-index:2147483646;pointer-events:none;border:2px solid #ff4646;border-radius:6px;transition:opacity .6s ease .5s";
   ring.style.left = (x - 3) + "px"; ring.style.top = (y - 3) + "px";
   ring.style.width = (w + 6) + "px"; ring.style.height = (h + 6) + "px";
@@ -77,6 +84,12 @@ const MARK = `(([x, y, w, h, label]) => {
   requestAnimationFrame(() => { ring.style.opacity = "0"; });
   setTimeout(() => ring.remove(), 1400);
 })`;
+
+/** Takes away the pointer and the rings at once, before a picture of the page. */
+const UNMARK = `(() => {
+  document.getElementById("__grafeno_agent_pointer")?.remove();
+  for (const ring of document.querySelectorAll("[data-grafeno-agent-ring]")) ring.remove();
+})()`;
 
 /** The styles a design check reads of an element. */
 const STYLES = [
@@ -160,6 +173,8 @@ export class BrowserDriver {
       this.#note(`page error: ${error.message}`);
     });
     this.#page.on("requestfailed", (request) => {
+      // Aborted by the page itself (a stream it closes, a navigation): not a failure.
+      if (request.failure()?.errorText.includes("ERR_ABORTED")) return;
       this.#note(
         `request failed: ${request.method()} ${request.url()} (${request.failure()?.errorText ?? "?"})`,
       );
@@ -181,7 +196,7 @@ export class BrowserDriver {
 
   /** Marks an element on screen before it is used. */
   async mark(ref: string, label: string): Promise<void> {
-    if (this.settings.headless) return;
+    if (!(this.settings.marks ?? !this.settings.headless)) return;
     const page = this.#page;
     if (!page) return;
     const box = await page
@@ -506,6 +521,9 @@ export function browserTools(driver: BrowserDriver = new BrowserDriver()): Tool[
       },
       run: async (input): Promise<ToolReply> => {
         const ref = str(input.ref);
+        await page()
+          .evaluate(UNMARK)
+          .catch(() => undefined);
         const shot =
           ref !== ""
             ? await element(input).locator.screenshot({

@@ -327,6 +327,20 @@ export class AgentSession {
     return this.#turnsBefore + (this.#agent?.turns ?? 0);
   }
 
+  /** The session's turns when the open conversation began here (or was taken up). */
+  #turnsAtOpen = 0;
+
+  /** Turns of the open conversation in this run: what its context panel speaks of. */
+  get conversationTurns(): number {
+    return this.turns - this.#turnsAtOpen;
+  }
+
+  /** A conversation opens: nothing of the last one's context is its own. */
+  #opened(): void {
+    this.#context = undefined;
+    this.#turnsAtOpen = this.turns;
+  }
+
   /** Conversations renewed so far in this run. */
   get renewals(): number {
     return this.#renewals;
@@ -555,6 +569,7 @@ export class AgentSession {
     await this.#dropAgent();
     this.#record = this.store.create(this.memory.project.name, this.model, this.provider.id);
     this.#carry = undefined;
+    this.#opened();
   }
 
   /** The project's kept conversations, the latest first. */
@@ -613,6 +628,7 @@ export class AgentSession {
     await this.#dropAgent();
     this.#record = saved;
     this.#carry = previousConversation(saved.entries) || undefined;
+    this.#opened();
     return saved;
   }
 

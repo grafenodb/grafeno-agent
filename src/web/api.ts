@@ -508,6 +508,7 @@ export class WebApi {
       },
       session: {
         turns: session.turns,
+        conversationTurns: session.conversationTurns,
         usage: session.usage,
         context: session.context ?? null,
       },

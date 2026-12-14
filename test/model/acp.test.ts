@@ -56,6 +56,15 @@ describe("a CLI over ACP", { timeout: 60_000 }, () => {
     await conversation.close();
   });
 
+  it("starts a new paragraph when the CLI's words come after a step of its own", async () => {
+    const conversation = await model().open({ system: "", tools: host() });
+    const { result, events } = await collectTurn(conversation.send("glued"));
+    expect(result.text).toBe("First.\n\nSecond goes on.");
+    const shown = events.flatMap((e) => (e.type === "text" ? [e.text] : [])).join("");
+    expect(shown).toBe(result.text);
+    await conversation.close();
+  });
+
   it("sends the agent's instructions with the first message, and the tools reminder with each", async () => {
     // Told nothing, a real CLI (Grok Build) answered "done" without calling the agent's tools.
     const conversation = await model().open({ system: "Be a careful worker.", tools: host() });

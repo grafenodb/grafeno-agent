@@ -88,6 +88,24 @@ describe("the browser tools", { timeout: 60_000 }, () => {
     );
   });
 
+  it("shows each action with a pointer that keeps out of the pictures", async () => {
+    const shown = new BrowserDriver({ headless: true, marks: true });
+    const tools = new ToolRegistry(browserTools(shown), () => false);
+    const use = (name: string, input: Record<string, unknown> = {}) =>
+      tools.call({ id: String(++n), name, input }, signal);
+    try {
+      const tree = (await use("browser_open", { url })).content;
+      await use("browser_click", { ref: refOf(tree, 'button "Apply"') });
+      const pointer = () =>
+        shown.page?.evaluate('document.getElementById("__grafeno_agent_pointer") !== null');
+      expect(await pointer()).toBe(true);
+      expect((await use("browser_screenshot")).images).toHaveLength(1);
+      expect(await pointer()).toBe(false);
+    } finally {
+      await shown.close();
+    }
+  });
+
   it("asks before another site, and acts freely only on this computer's pages", async () => {
     expect(isLocal("http://localhost:5173/")).toBe(true);
     expect(isLocal("http://127.0.0.1:7820/")).toBe(true);

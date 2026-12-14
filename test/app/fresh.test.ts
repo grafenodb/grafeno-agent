@@ -89,7 +89,10 @@ describe("freeing the model's context", () => {
       efforts: () => [],
       usage: () => Promise.resolve(undefined),
       modelName: (m) => m,
-      create: () => new FakeModel({ turns: [[{ say: "Parser done; tests pass." }]] }),
+      create: () =>
+        new FakeModel({
+          turns: [[{ context: 9000, window: 100_000 }, { say: "Parser done; tests pass." }]],
+        }),
     };
     const session = await AgentSession.start({
       config,
@@ -104,7 +107,13 @@ describe("freeing the model's context", () => {
     expect(vault.called("checkpoint")).toHaveLength(0);
     await session.send("Write the CSV parser");
     const resumesBefore = vault.called("resume").length;
+    expect(session.conversationTurns).toBe(1);
+    expect(session.context).toEqual({ used: 9000, window: 100_000 });
     await session.newConversation();
+    // The session's turns go on; the new conversation's are its own, and none of the last one's context.
+    expect(session.turns).toBe(1);
+    expect(session.conversationTurns).toBe(0);
+    expect(session.context).toBeUndefined();
     const saved = vault.called("checkpoint");
     expect(saved).toHaveLength(1);
     expect(String(saved[0]?.summary)).toContain(

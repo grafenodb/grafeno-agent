@@ -74,6 +74,25 @@ async function handle(msg) {
         send({ id: msg.id, result: { stopReason: "end_turn" } });
         return;
       }
+      if (text === "glued") {
+        // Two messages with one of the CLI's own steps between: no space between them.
+        const say = (t) =>
+          update(sessionId, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: t },
+          });
+        say("First.");
+        update(sessionId, {
+          sessionUpdate: "tool_call",
+          toolCallId: "own",
+          title: "Look",
+          kind: "read",
+        });
+        say("Second");
+        say(" goes on.");
+        send({ id: msg.id, result: { stopReason: "end_turn" } });
+        return;
+      }
       if (text === "wait") {
         // A long turn, until the client cancels it.
         await new Promise((resolve) => {

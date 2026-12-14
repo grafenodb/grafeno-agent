@@ -94,6 +94,8 @@ export interface ServerState {
   readonly efforts?: readonly string[];
   readonly session?: {
     readonly turns: number;
+    /** Turns of the open conversation (older servers: absent). */
+    readonly conversationTurns?: number;
     readonly context: { readonly used: number; readonly window?: number } | null;
   };
   readonly provider: { readonly id: string; readonly name: string };

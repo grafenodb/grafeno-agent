@@ -534,6 +534,13 @@ function Shell(props: {
  * person is at its end: scrolling up to read stops it, and coming back to
  * the end (or sending a message) starts it again.
  */
+/** A folder's path that breaks over lines after a separator, not inside a name. */
+function folderLines(path: string): ReactNode[] {
+  return path
+    .split(/(?<=[\\/])/)
+    .flatMap((part, i) => (i === 0 ? [part] : [<wbr key={i} />, part]));
+}
+
 /**
  * A page of the interface (Runs, Memory, Extensions…). When it opens, the
  * keyboard goes to it, so PageDown, End and the arrows scroll it, not the
@@ -1715,7 +1722,7 @@ function SidePanel(props: {
   }, [busy, state.conversation.id, refreshGit]);
 
   const context = session?.context;
-  const turns = session?.turns ?? 0;
+  const turns = session?.conversationTurns ?? session?.turns ?? 0;
   const percent =
     context?.window && context.window > 0
       ? Math.min(100, Math.round((context.used / context.window) * 100))
@@ -1733,7 +1740,7 @@ function SidePanel(props: {
             <span className="env-name">
               <Icon name="folder" /> {state.home && !state.inProject ? "No project" : state.project}
             </span>
-            {state.path && <span className="muted env-path">{state.path}</span>}
+            {state.path && <span className="muted env-path">{folderLines(state.path)}</span>}
           </li>
           <li>
             <button type="button" className="side-item" onClick={showMemory}>

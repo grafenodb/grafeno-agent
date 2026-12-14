@@ -623,7 +623,8 @@ button.round {
   display: block;
   padding-left: 1.6rem;
   font-size: 0.85em;
-  overflow-wrap: anywhere;
+  /* After a separator (wbr); inside a name only when one is longer than the line. */
+  overflow-wrap: break-word;
 }
 
 /* A page takes the keyboard when it opens; it is not a control to outline. */
